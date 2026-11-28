@@ -18,15 +18,14 @@ PLACEHOLDER_FA = "راهنمای مسیر سیستم به‌زودی اضافه 
 TITLES: dict[str, str] = {
     "product_inventory": "📥 فایل موجودی انبار (Excel)",
     "monthly_consumption": "📥 مصرف ماهیانه مواد (Excel)",
-    "mg_production_stats": "📝 آمار تولید (ورود متنی)",
     "mg_sequence": "📤 گزارش جامع تاندیش در سکوئنس (Excel)",
     "mg_production_xlsx": "📤 اکسل آمار تولید (قدیمی)",
     "mg_consumption": "📤 اکسل مصرف تاندیش هر بخش (قدیمی)",
     "mg_bulk": "📦 آپلود گروهی (هدف اصلی)",
 }
 
-# The 4 owner-approved inputs (1405/07/19) — shown in the general guide in this order.
-MAIN_INPUTS: tuple[str, ...] = ("product_inventory", "monthly_consumption", "mg_production_stats", "mg_sequence")
+# The 3 main inputs (v1.7.22: «📝 آمار تولید» was removed — production comes from the monthly files).
+MAIN_INPUTS: tuple[str, ...] = ("product_inventory", "monthly_consumption", "mg_sequence")
 
 _PORTAL = (
     "در پورتال «شرکت فولاد خوزستان» (صفحهٔ سامانه‌ها) روی آیکون "
@@ -48,16 +47,10 @@ SYSTEM_STEPS: dict[str, list[str] | None] = {
         "در کادر راست «گزارشات» و در کادر چپ «گزارشات ماهیانه نسوز» را انتخاب کنید.",
         "در صفحهٔ «Refractory Monthly Reports» سال (Year) و ماه (Month) را وارد کنید.",
         "برای هر بخش یک فایل جدا بگیرید: در ستون TUNDISH یک‌بار «Slab (4-11)»، یک‌بار «Bloom (4-12)» "
-        "و یک‌بار «Billet (4-13)» را انتخاب کنید (فایل Total (4-14) لازم نیست؛ «مجموع بخش‌ها» را ربات حساب می‌کند).",
+        "و یک‌بار «Billet (4-13)» را انتخاب کنید. فایل Total (4-14) یا فایلی که چند بخش را با هم دارد دیگر پذیرفته نمی‌شود؛ "
+        "«مجموع بخش‌ها» و تناژ/تعداد ذوب کل را ربات از روی همین سه فایل حساب می‌کند.",
         "برای هر کدام دکمهٔ «Search» و سپس «Excel» را بزنید؛ هر سه فایل را با پسوند .xlsx ذخیره و "
         "یکی‌یکی از «📥 مصرف ماهیانه مواد» ارسال کنید. بخش هر فایل خودکار تشخیص داده می‌شود.",
-    ],
-    "mg_production_stats": [
-        "در مرورگر سایت otsteel.ksc.ir را باز کنید؛ در بخش «گزارش های تولید» روی «آمار تولید» بزنید.",
-        "«از تاریخ» را ابتدای ماه و «تا تاریخ» را آخرین روز ثبت‌شدهٔ همان ماه بگذارید و «جستجو» را بزنید.",
-        "از تب «ریخته گری» وزن محصول هر ماشین (CCM1 تا CCM5) را به کیلوگرم و از تب «کوره» تعداد کل ذوب‌ها "
-        "(مجموع ذوب‌های نرمال و با کد فرعی) را بخوانید.",
-        "در ربات «📝 آمار تولید» را بزنید و اعداد را به ترتیب پرسش‌ها وارد کنید (عکس پذیرفته نمی‌شود).",
     ],
     "mg_sequence": [
         "در مرورگر سایت otsteel.ksc.ir را باز کنید؛ بخش «نسوز تاندیش» را باز کنید و «گزارش جامع تاندیش در سکوئنس» را بزنید.",
@@ -75,7 +68,6 @@ IMG_DIR = Path(__file__).resolve().parent / "file_guides_img"
 IMAGE_COUNTS: dict[str, int] = {
     "product_inventory": 5,
     "monthly_consumption": 3,
-    "mg_production_stats": 2,
     "mg_sequence": 2,
 }
 
@@ -87,12 +79,15 @@ def guide_images(kind: str | None) -> list[Path]:
     return [p for p in (IMG_DIR / f"{prefix}_{i}.jpg" for i in range(1, n + 1)) if p.is_file()]
 
 
-# kind → screenshot file prefix (otsteel «آمار تولید» page screenshots are reused)
-IMG_PREFIX: dict[str, str] = {"mg_production_stats": "mg_production_photo"}
+IMG_PREFIX: dict[str, str] = {}
 
 
 # older guide kinds → current input
-ALIASES: dict[str, str] = {"mg_consumption": "mg_sequence", "mg_production_photo": "mg_production_stats"}
+ALIASES: dict[str, str] = {
+    "mg_consumption": "mg_sequence",
+    "mg_production_photo": "monthly_consumption",
+    "mg_production_stats": "monthly_consumption",
+}
 
 # kind → required file shape (kept in sync with the parsers in code)
 SHAPES: dict[str, list[str]] = {
@@ -107,13 +102,9 @@ SHAPES: dict[str, list[str]] = {
         "ستون‌های لازم: ماده (نام ماده)، ماه، مقدار، واحد؛ اختیاری: نوع تاندیش، کد کالا، کد دسته‌بندی، وضعیت، توضیحات.",
         "فایل سامانه (Refractory Monthly Reports) برای هر بخش جدا: اسلب (4-11)، بلوم (4-12)، بیلت (4-13). "
         "شیت «مصرف» (جدول و نمودار HEAT/TUNDISH) و «ریز اطلاعات» (ستون «سفارش کار») خوانده می‌شود.",
-        "PRODUCT هر بخش از همین فایل‌ها تناژ ماه آن بخش می‌شود (اگر نباشد «📝 آمار تولید» استفاده می‌شود).",
+        "PRODUCT و NO. HEAT هر بخش از همین فایل‌ها، تناژ تولید و تعداد ذوب ماه آن بخش می‌شود (ورود دستی آمار تولید حذف شده است؛ آمار ثبت‌شدهٔ ماه‌های قدیمی فقط برای ماه‌هایی که این فایل‌ها را ندارند خوانده می‌شود).",
+        "فایل Total (4-14) / ترکیبی با پیام خطا رد می‌شود و چیزی ذخیره نمی‌کند.",
         "آپلود دوبارهٔ فایل همان بخش و همان ماه، مقادیر قبلی را جایگزین می‌کند.",
-    ],
-    "mg_production_stats": [
-        "ورود متنی (بدون فایل): سال/ماه شمسی (مثلاً 1405/07)، سپس وزن محصول ccm1 (اسلب ۱)، ccm2 (اسلب ۲)، "
-        "ccm3 (بلوم)، ccm4 (بیلت ۱)، ccm5 (بیلت ۲) به کیلوگرم از ابتدای ماه، و تعداد کل ذوب‌ها.",
-        "ارقام فارسی/انگلیسی و جداکنندهٔ هزارگان «,» پذیرفته است؛ در محاسبات به تن تبدیل می‌شود.",
     ],
     "mg_production_xlsx": [
         "فرمت: .xlsx — سطرهای CCM/PRODUCT با تناژ هر ماشین؛ ماه شمسی در نام فایل/شیت/سربرگ (مثل «شهریور ۱۴۰۵»).",
@@ -130,15 +121,15 @@ SHAPES: dict[str, list[str]] = {
         "تشخیص داده می‌شود؛ هر ماه/بخش جداگانه جایگزین می‌شود. جایگزین آپلودهای جداگانهٔ مصرف تاندیش هر بخش.",
     ],
     "mg_bulk": [
-        "هر تعداد فایل و هر ترتیب: اکسل آمار تولید، "
-        "اکسل مصرف تاندیش بیلت/بلوم/اسلب، اکسل لاگ سکوئنس تاندیش.",
+        "هر تعداد فایل و هر ترتیب: اکسل مصرف تاندیش بیلت/بلوم/اسلب، اکسل لاگ سکوئنس تاندیش "
+        "(و اکسل آمار تولید قدیمی).",
         "نوع فایل و ماه خودکار تشخیص داده می‌شود؛ ماه شمسی را در نام فایل بنویسید.",
     ],
 }
 SHAPES["mg_bulk"] = SHAPES["mg_bulk"] + ["—"] + SHAPES["mg_production_xlsx"] + SHAPES["mg_consumption"][:1]
 
 GENERAL_FA = (
-    "راهنمای تهیهٔ فایل — چهار ورودی اصلی («📤 ورود فایل‌ها»):\n"
+    "راهنمای تهیهٔ فایل — سه ورودی اصلی («📤 ورود فایل‌ها»):\n"
     + "\n".join(f"{i}. {TITLES[k]}" for i, k in enumerate(MAIN_INPUTS, 1))
     + "\n\nهنگام انتظار برای هر فایل، همین دکمه راهنمای همان فایل را نشان می‌دهد."
 )

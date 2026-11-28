@@ -126,8 +126,10 @@ BTN_HELP = "❓ راهنما"
 BTN_WAREHOUSE_STOCK = "📥 به‌روزرسانی موجودی انبار"
 BTN_MONTHLY = "📥 مصرف ماهیانه اقلام"
 BTN_SEQUENCE_REPORT = "📤 گزارش جامع تاندیش در سکوئنس"
+# v1.7.22: the manual «📝 آمار تولید» entry was removed (production comes from the three per-section
+# monthly consumption files' PRODUCT row). The label stays only so an old cached keyboard button
+# gets a clear explanation instead of silence.
 BTN_PRODUCTION_STATS = "📝 آمار تولید"
-BTN_PRODUCTION_PHOTOS = BTN_PRODUCTION_STATS  # photo/OCR mode removed (text-only input)
 BTN_MAIN_SOURCE_FILE = "📦 منبع اصلی"
 BTN_INV_MENU = BTN_MAIN_SOURCE_FILE
 BTN_FULL_REPLACE = "📦 جایگزینی کامل منبع اصلی"
@@ -208,29 +210,10 @@ BTN_MG_RECENT = "📜 آخرین گزارش‌های هدف اصلی"
 BTN_MG_BULK = "📦 آپلود گروهی"
 BTN_MG_BULK_DONE = "✅ پایان آپلود گروهی"
 BTN_MG_BULK_STOP = "✖️ توقف آپلود گروهی (ماه‌های ذخیره‌شده می‌مانند)"
-BTN_MG_INPUT_PROD = BTN_PRODUCTION_STATS
 BTN_MG_INPUT_PROD_XLSX = "📤 آپلود اکسل آمار تولید"
 BTN_MG_INPUT_BILLET = "📤 اکسل مصرف تاندیش بیلت"
 BTN_MG_INPUT_BLOOM = "📤 اکسل مصرف تاندیش بلوم"
 BTN_MG_INPUT_SLAB = "📤 اکسل مصرف تاندیش اسلب"
-BTN_MG_INPUT_CORRECT = BTN_PRODUCTION_STATS
-# «📝 آمار تولید» text-only input menu
-BTN_PS_NEW = "➕ ثبت اطلاعات ماه دیگر"
-BTN_PS_EDIT = "✏️ ویرایش ماه‌های ثبت‌شده"
-BTN_PS_DELETE = "🗑 حذف ماه ثبت‌شده"
-BTN_PS_BACK = "↩️ بازگشت به منوی قبل"
-BTN_PS_CONFIRM = "✅ تأیید و ذخیره"
-BTN_PS_REPLACE = "✅ بله، جایگزین شود"
-BTN_PS_DEL_CONFIRM = "✅ بله، حذف شود"
-BTN_PS_REENTER_ALL = "🔁 ورود مجدد همهٔ مقادیر"
-BTN_PS_FIELDS = {
-    "ccm1": "ccm1 (اسلب ۱)",
-    "ccm2": "ccm2 (اسلب ۲)",
-    "ccm3": "ccm3 (بلوم)",
-    "ccm4": "ccm4 (بیلت ۱)",
-    "ccm5": "ccm5 (بیلت ۲)",
-    "melts": "تعداد کل ذوب‌ها",
-}
 BTN_MG_CANCEL = BTN_CANCEL
 BTN_MG_BACK = BTN_BACK  # kept name; nav handles «one level up»
 BTN_MG_ADD_SECTION = "➕ افزودن بخش دیگر"
@@ -671,7 +654,7 @@ def upload_files_menu(user: dict | None = None) -> dict:
     rows: list[list[str]] = []
     if user is None or perm.can(user, perm.FILE_INPUTS):
         rows.append([BTN_WAREHOUSE_STOCK, BTN_MONTHLY])
-        rows.append([BTN_SEQUENCE_REPORT, BTN_PRODUCTION_PHOTOS])
+        rows.append([BTN_SEQUENCE_REPORT])
     if user is None or perm.can_any(user, (perm.FILE_INPUTS, perm.MAIN_SOURCE_EDIT)):
         rows.append([BTN_MAIN_SOURCE_FILE])
     return _kb(rows, "files")
@@ -895,32 +878,9 @@ def main_goal_menu() -> dict:
 def main_goal_inputs_menu() -> dict:
     """ورودی‌های هدف اصلی — فایل‌ها از بخش ورود فایل‌ها آپلود می‌شوند."""
     return _kb(
-        [[BTN_MG_INPUT_CORRECT, BTN_MG_BULK], [BTN_FILE_GUIDE]],
+        [[BTN_MG_BULK], [BTN_FILE_GUIDE]],
         "mg_inputs",
     )
-
-
-def production_stats_menu() -> dict:
-    """«📝 آمار تولید» menu — stays open after every action until the user leaves."""
-    return _kb([[BTN_PS_NEW], [BTN_PS_EDIT, BTN_PS_DELETE], [BTN_PS_BACK]], "flow")
-
-
-def production_stats_entry_menu() -> dict:
-    return _kb([[BTN_CANCEL]], "flow")
-
-
-def production_stats_confirm_menu(confirm: str = BTN_PS_CONFIRM) -> dict:
-    return _kb([[confirm], [BTN_CANCEL]], "flow")
-
-
-def production_stats_months_menu(months: list[str]) -> dict:
-    rows = [list(months[i : i + 2]) for i in range(0, len(months), 2)]
-    return _kb(rows + [[BTN_CANCEL]], "flow")
-
-
-def production_stats_field_menu() -> dict:
-    f = list(BTN_PS_FIELDS.values())
-    return _kb([f[0:2], f[2:4], f[4:6], [BTN_PS_REENTER_ALL], [BTN_CANCEL]], "flow")
 
 
 def main_goal_range_menu() -> dict:

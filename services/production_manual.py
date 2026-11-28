@@ -1,4 +1,10 @@
-"""Text-only «آمار تولید» input (bot + web share this module).
+"""LEGACY — the manual «📝 آمار تولید» entry (bot + web screens) was REMOVED in v1.7.22.
+
+No bot/web screen calls this module any more: production now comes from the three per-section
+monthly consumption files (PRODUCT / NO. HEAT). It is kept only so old stored rows stay readable
+and so smokes can create legacy fixtures for the «old data fallback» checks.
+
+Original description — text-only «آمار تولید» input:
 
 Monthly production is entered by hand: Jalali year/month, then product weight of each
 caster in **kg** from the start of that month (CCM1=اسلب ۱, CCM2=اسلب ۲, CCM3=بلوم,

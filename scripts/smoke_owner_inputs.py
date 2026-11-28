@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Smoke (temp DB only) for the owner's 1405/07/20 changes as integrated:
-«📤 ورود فایل‌ها» = 4 inputs (stock, monthly, 📝 text production stats, unified
+«📤 ورود فایل‌ها» = 3 inputs (stock, monthly, unified
 «گزارش جامع تاندیش در سکوئنس»), ❓ file guides (text + album) for each,
 owner-only 🤖 voice assistant that stays off when not installed, voice messages
 never crash, web sequence upload + login-protected guide images."""
@@ -74,12 +74,13 @@ def main() -> int:
 
     owner = db.get_user("9901")
     files_btns = _btns(kb.upload_files_menu(owner))
-    for b in (kb.BTN_WAREHOUSE_STOCK, kb.BTN_MONTHLY, kb.BTN_SEQUENCE_REPORT, kb.BTN_PRODUCTION_PHOTOS):
+    for b in (kb.BTN_WAREHOUSE_STOCK, kb.BTN_MONTHLY, kb.BTN_SEQUENCE_REPORT):
         assert files_btns.count(b) == 1, (b, files_btns)
-    assert kb.BTN_SEQUENCE_REPORT in kb.BUTTON_FEATURE and kb.BTN_PRODUCTION_PHOTOS in kb.BUTTON_FEATURE
+    assert kb.BTN_PRODUCTION_STATS not in files_btns  # v1.7.22: manual «آمار تولید» removed
+    assert kb.BTN_SEQUENCE_REPORT in kb.BUTTON_FEATURE
     # mg inputs menu no longer duplicates the uploads
     mg_btns = _btns(kb.main_goal_inputs_menu())
-    assert kb.BTN_MG_INPUT_BILLET not in mg_btns and kb.BTN_PRODUCTION_STATS in mg_btns
+    assert kb.BTN_MG_INPUT_BILLET not in mg_btns and kb.BTN_PRODUCTION_STATS not in mg_btns
 
     # unified sequence upload from «📤 ورود فایل‌ها»
     send(9901, kb.BTN_UPLOAD_MENU)
@@ -97,15 +98,9 @@ def main() -> int:
     assert {("m:1405-06", "billet"), ("m:1405-06", "slab"), ("m:1405-06", "bloom"),
             ("m:1405-07", "slab"), ("m:1405-07", "billet")} <= secs, secs
 
-    # 📝 production stats (text-only) from files menu: cancel → its menu, «بازگشت» → «📤 ورود فایل‌ها»
+    # v1.7.22: an old cached «📝 آمار تولید» button explains the removal (no entry dialog)
     out = send(9901, kb.BTN_PRODUCTION_STATS)
-    assert "1405/07" in out[-1][1] and "کیلوگرم" in out[-1][1], out[-1][1]
-    send(9901, kb.BTN_FILE_GUIDE)
-    assert len(albums[-1][1]) == 2 and "mg_production_photo" in albums[-1][1][0].name
-    out = send(9901, kb.BTN_CANCEL)
-    assert kb.BTN_PS_NEW in _btns(out[-1][2]), out[-1]
-    out = send(9901, kb.BTN_PS_BACK)
-    assert kb.BTN_PRODUCTION_STATS in _btns(out[-1][2]), out[-1]
+    assert "حذف شد" in out[-1][1] and "PRODUCT" in out[-1][1] and "کیلوگرم" not in out[-1][1], out[-1][1]
 
     # stock / monthly guides
     send(9901, kb.BTN_WAREHOUSE_STOCK)

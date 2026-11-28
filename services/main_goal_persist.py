@@ -28,7 +28,7 @@ SECTIONS = mgh.SECTIONS
 STATUS_VALID = "valid"
 STATUS_CASTING_UNVALIDATED = "casting_needs_validation"
 STATUS_FURNACE_PROVISIONAL = "furnace_tab_provisional"
-NEEDS_CASTING_NOTE_FA = "نیاز به ثبت «📝 آمار تولید»"
+NEEDS_CASTING_NOTE_FA = "نیاز به فایل‌های مصرف ماهیانهٔ بخش‌ها (PRODUCT)"
 PROVISIONAL_LABEL_FA = "⚠ موقت (تب کوره) — " + NEEDS_CASTING_NOTE_FA
 
 
@@ -311,10 +311,18 @@ def _extract_patch_renovate(path: Path) -> tuple[float | None, float | None]:
 def _missing_parts(db: Any, period_key: str) -> list[str]:
     missing = []
     prod = db.get_main_goal_production_by_key(period_key)
-    if not prod:
-        missing.append("آمار تولید")
-    elif is_provisional_production(prod):
-        missing.append(f"آمار تولید ({NEEDS_CASTING_NOTE_FA})")
+    if not prod or is_provisional_production(prod):
+        # v1.7.22: production comes from the three per-section monthly files (PRODUCT row);
+        # name exactly which of them are still missing.
+        from services import monthly_sections as msec
+
+        ym = db._ym_of_key(period_key)
+        secs = [s for s in msec.SECTIONS if not (ym and msec.has_month(db, s, ym[0], ym[1]))]
+        if ym and secs:
+            for s in secs:
+                missing.append(f"مصرف ماهیانه {mg.SECTION_LABEL_FA[s]}")
+        else:
+            missing.append("آمار تولید" if not prod else f"آمار تولید ({NEEDS_CASTING_NOTE_FA})")
     have = {c["section"] for c in db.list_main_goal_consumption(period_key=period_key)}
     for sec in SECTIONS:
         if sec not in have and not section_not_produced(prod, sec):
@@ -588,7 +596,8 @@ def load_history_from_db(db: Any, *, include_incomplete: bool = True) -> list[mg
             actor = prod.get("actor_display_name") or ""
             source = prod.get("source") or ""
             jalali = prod.get("jalali_date") or ""
-            rid = int(prod["id"])
+            # v1.7.22: a month derived only from the section files has no stored row (id None)
+            rid = int(prod["id"]) if prod.get("id") else int(next(iter(cons_map.values()))["id"]) if cons_map else 0
         else:
             production = mg.ProductionStats()
             sample = next(iter(cons_map.values()))
@@ -888,7 +897,7 @@ def filter_months_by_range(
 # ---------------------------------------------------------------- heat cross-check
 HEAT_ALERT_PCT = 2.0
 HEAT_ALERT_WHY_FA = (
-    "لاگ سکوئنس ذوب را هنگام خروج از تاندیش می‌شمارد و آمار تولید هنگام ثبت محصول؛ "
+    "لاگ سکوئنس ذوب را هنگام خروج از تاندیش می‌شمارد و «NO. HEAT» فایل‌های مصرف ماهیانه هنگام ثبت محصول؛ "
     "کمی بیشتر بودن عدد لاگ طبیعی است."
 )
 
@@ -920,7 +929,7 @@ def heat_alert_fa(db: Any, period_key: str) -> str | None:
         pass
     lg, pr, pc = fa(f"{hc['log']:,.0f}"), fa(f"{hc['prod']:,.0f}"), fa(f"{hc['pct']:+.1f}")
     return (
-        f"اختلاف ذوب {lab}: لاگ سکوئنس {lg} در برابر آمار تولید {pr} ({pc}٪، بیش از ۲٪). "
+        f"اختلاف ذوب {lab}: لاگ سکوئنس {lg} در برابر NO. HEAT فایل‌های مصرف ماهیانه {pr} ({pc}٪، بیش از ۲٪). "
         f"{HEAT_ALERT_WHY_FA} اختلاف بیش از ۲٪ را بررسی کنید."
     )
 

@@ -125,6 +125,19 @@ def process_upload(
         except Exception as exc:  # noqa: BLE001
             logger.warning("inventory-format peek failed: %s", exc)
 
+    # v1.7.22: the Total (4-14) / mixed-section monthly file is no longer accepted — each
+    # section's file is uploaded on its own and «مجموع بخش‌ها» is computed from them.
+    if pending == "monthly_consumption":
+        try:
+            from services import monthly_sections as _msec_guard
+
+            reject = _msec_guard.reject_reason_fa(dest)
+        except Exception:  # noqa: BLE001
+            reject = None
+        if reject:
+            dest.unlink(missing_ok=True)
+            return UploadOutcome(ok=False, kind="monthly_total", pending=pending, text=reject)
+
     allowlist = None
     if pending == "product_inventory":
         allowlist = db.active_category_code_set()
