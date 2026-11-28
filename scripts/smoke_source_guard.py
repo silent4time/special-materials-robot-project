@@ -102,7 +102,7 @@ def main() -> int:
     text = stock_upload("s2", _stock_xlsx(tmp / "s2.xlsx", [
         (1203, A, "نوآوران C85", 130), (1203, B, "رایان 85BT", 40),
         (1203, NEW_OK, "قلم جدید", 9), (1999, NEW_UNK, "کد ناشناخته", 1), (1800, NEW_1800, "مازاد", 2)]))
-    all_text = "\n".join(m[1] for m in client.msgs[-4:])
+    all_text = "\n".join(m[1] for m in client.msgs[-8:])
     live = ms.load_primary_frame(db, bale_user_id="901").set_index("id")
     assert float(live.at[A, "quantity"]) == 130 and float(live.at[B, "quantity"]) == 40
     assert float(live.at[C, "quantity"]) == 70  # missing from file → kept, not zeroed

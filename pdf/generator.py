@@ -630,6 +630,7 @@ DISPLAY_COLUMNS = {
         "shared",
         "critical_point",
         "unit",
+        "item_nature",
         "casting_floor",
         "billet_renovation",
         "billet_patching",
@@ -670,6 +671,7 @@ HEADER_FA = {
     "origin": "سازنده",
     "shared": "اشتراکی",
     "critical_point": "نقطه بحرانی",
+    "item_nature": "ماهیت کالا",
     "casting_floor": "سطح ریخته گری",
     "billet_renovation": "نوسازی تاندیش بیلت",
     "billet_patching": "پچینگ تاندیش بیلت",
@@ -1027,8 +1029,13 @@ def generate_monthly_summary_pdf(
     output_path: Path | str | None = None,
     title: str = "خلاصه مصرفی ماهیانه",
     letterhead_path: Path | str | None = None,
+    dashboard: dict[str, Any] | None = None,
 ) -> Path:
-    """A4 portrait RTL PDF mirroring the monthly summary Excel sheet content."""
+    """A4 portrait RTL PDF mirroring the monthly summary Excel sheet content.
+
+    v1.7.20: ``dashboard`` (services.monthly_sections.dashboard) adds the «مصرف» page
+    (plant English labels + HEAT/TUNDISH chart) before the summary tables.
+    """
     _register_fonts()
     ensure_dirs()
     styles = _styles()
@@ -1054,6 +1061,8 @@ def generate_monthly_summary_pdf(
         )
     )
     story.append(Spacer(1, 0.3 * cm))
+    if dashboard and not dashboard.get("empty"):
+        story.extend(_monthly_dashboard_flowables(dashboard, styles, avail))
 
     for section in sections:
         kind = section.get("kind")
@@ -1123,6 +1132,98 @@ def generate_monthly_summary_pdf(
 
     doc.build(story)
     return apply_letterhead(output_path, letterhead_path)
+
+
+def _dash_cell(v: Any, key: str | None = None) -> str:
+    if v is None or v == "":
+        return "-" if key in ("ave_life", "relining", "patching") else ""
+    if isinstance(v, float):
+        if key in ("ave_life", "relining", "patching") and v == 0:
+            return "-"
+        if abs(v - round(v)) < 1e-9 and abs(v) >= 100:
+            return f"{int(round(v)):,}"
+        return f"{v:,.3f}".rstrip("0").rstrip(".") if abs(v) < 100 else f"{v:,.0f}"
+    if isinstance(v, int):
+        return f"{v:,}"
+    return str(v)
+
+
+def _monthly_dashboard_flowables(dash: dict[str, Any], styles: dict, avail: float) -> list:
+    """«مصرف» page of the plant file: LTR table (English labels) + HEAT/TUNDISH line chart."""
+    from reportlab.graphics.charts.lineplots import LinePlot
+    from reportlab.graphics.shapes import Drawing, String
+    from reportlab.graphics.widgets.markers import makeMarker
+    from reportlab.platypus import PageBreak
+
+    out: list = []
+    out.append(_p(f"صفحهٔ «مصرف» — {dash.get('title') or ''}", styles["heading"], avail))
+    if dash.get("source"):
+        out.append(_p(str(dash["source"]), styles["body"], avail))
+    for w in dash.get("warnings") or []:
+        out.append(_p("⚠ " + str(w), styles["body"], avail))
+    labels = list(dash.get("col_labels") or [])
+    header = ["MONTH"] + labels + ["Ave.", "Total"]
+    data = [header]
+    for row in dash.get("rows") or []:
+        key = row.get("key")
+        data.append(
+            [row.get("label") or ""]
+            + [_dash_cell(v, key) for v in (row.get("values") or [])]
+            + [_dash_cell(row.get("ave"), key), _dash_cell(row.get("total"), key)]
+        )
+    first_w = 2.6 * cm
+    other_w = max((avail - first_w) / max(len(header) - 1, 1), 0.8 * cm)
+    tbl = Table(data, colWidths=[first_w] + [other_w] * (len(header) - 1), repeatRows=1)
+    cmds = [
+        ("FONTNAME", (0, 0), (-1, -1), FONT_NAME),
+        ("FONTNAME", (0, 0), (-1, 0), FONT_BOLD),
+        ("FONTNAME", (0, 0), (0, -1), FONT_BOLD),
+        ("FONTSIZE", (0, 0), (-1, -1), 6.3),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("GRID", (0, 0), (-1, -1), 0.3, colors.grey),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E78")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("TOPPADDING", (0, 0), (-1, -1), 1.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5),
+    ]
+    tbl.setStyle(TableStyle(cmds))
+    out.append(Spacer(1, 0.2 * cm))
+    out.append(tbl)
+    chart = dash.get("chart") or {}
+    ys = list(chart.get("y") or [])
+    if ys:
+        w, h = avail, 6.5 * cm
+        d = Drawing(w, h)
+        d.add(String(w / 2, h - 12, "HEAT/TUNDISH", fontName=FONT_BOLD, fontSize=9, textAnchor="middle"))
+        lp = LinePlot()
+        lp.x, lp.y = 1.2 * cm, 0.9 * cm
+        lp.width, lp.height = w - 1.8 * cm, h - 1.8 * cm
+        pts = [(i + 1, float(v or 0)) for i, v in enumerate(ys)]
+        lp.data = [pts]
+        lp.lines[0].strokeColor = colors.HexColor("#1F4E78")
+        lp.lines[0].symbol = makeMarker("FilledCircle")
+        lp.xValueAxis.valueMin = 0.5
+        lp.xValueAxis.valueMax = len(ys) + 0.5
+        lp.xValueAxis.valueSteps = list(range(1, len(ys) + 1))
+        xl = list(chart.get("labels") or chart.get("x") or [])
+        lp.xValueAxis.labelTextFormat = lambda v, _xl=xl: (
+            str(_xl[int(round(v)) - 1]) if 1 <= int(round(v)) <= len(_xl) else ""
+        )
+        lp.xValueAxis.labels.fontName = FONT_NAME
+        lp.xValueAxis.labels.fontSize = 6
+        lp.xValueAxis.labels.angle = 30
+        lp.xValueAxis.labels.boxAnchor = "ne"
+        lp.yValueAxis.valueMin = 0
+        top = max([p[1] for p in pts] + [1.0])
+        lp.yValueAxis.valueMax = top * 1.15
+        lp.yValueAxis.labels.fontName = FONT_NAME
+        lp.yValueAxis.labels.fontSize = 6
+        d.add(lp)
+        out.append(Spacer(1, 0.3 * cm))
+        out.append(d)
+    out.append(PageBreak())
+    return out
 
 
 # --- Simple reusable RTL report PDF (analytics menu) ---

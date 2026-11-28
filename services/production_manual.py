@@ -140,12 +140,12 @@ def from_row(row: dict) -> ManualProduction | None:
 
 
 def get_month(db: Any, year: int, month: int) -> dict | None:
-    return db.get_main_goal_production_by_key(period_key(year, month))
+    return db.get_main_goal_production_by_key(period_key(year, month), raw=True)
 
 
 def list_months(db: Any) -> list[dict]:
     """Stored production months (newest first) for edit/delete pickers."""
-    rows = [r for r in db.list_main_goal_production() if r.get("year") and r.get("month")]
+    rows = [r for r in db.list_main_goal_production(raw=True) if r.get("year") and r.get("month")]
     rows.sort(key=lambda r: (int(r["year"]), int(r["month"])), reverse=True)
     return rows
 

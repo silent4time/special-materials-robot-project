@@ -973,20 +973,120 @@ def filter_summary_by_month_range(
     )
 
 
+DASHBOARD_SHEET_NAME = "مصرف"
+
+
+def load_monthly_details(paths: Iterable[Path | str]) -> pd.DataFrame:
+    """v1.7.20: concatenated «ریز اطلاعات» of several per-section files."""
+    frames = [load_monthly_detail(p) for p in paths]
+    frames = [f for f in frames if f is not None and not f.empty]
+    if not frames:
+        raise ValueError("فایل مصرف ماهیانه خالی است.")
+    return pd.concat(frames, ignore_index=True, sort=False)
+
+
+def filter_detail_by_group(detail: pd.DataFrame, group: str | None) -> pd.DataFrame:
+    """Keep the rows of one section (بیلت/بلوم/اسلب) by «سفارش کار»."""
+    if not group or detail is None or detail.empty or "سفارش کار" not in detail.columns:
+        return detail
+    mask = detail["سفارش کار"].map(group_for_work_order) == group
+    return detail.loc[mask].reset_index(drop=True)
+
+
+def add_dashboard_sheet(wb: Workbook, dash: dict[str, Any]) -> None:
+    """«مصرف» page (plant English labels) + HEAT/TUNDISH scatter chart, like the plant file."""
+    from openpyxl.chart import Reference, ScatterChart, Series
+    from openpyxl.utils import get_column_letter
+
+    ws = wb.create_sheet(DASHBOARD_SHEET_NAME)
+    ws.sheet_view.rightToLeft = False  # plant layout is LTR (English labels)
+    n = len(dash.get("col_labels") or [])
+    last_col = n + 3
+    title_font = Font(name=EXCEL_FONT_NAME, size=12, bold=True)
+    ws["A1"] = "STEEL MAKING PLANT"
+    ws["A1"].font = title_font
+    ws.cell(row=1, column=4, value="TUNDISH :").font = title_font
+    ws.cell(row=1, column=6, value=dash.get("title_en") or "").font = title_font
+    ws.cell(row=1, column=8, value="CONSUMPTION & LIFE").font = title_font
+    ws.cell(row=1, column=max(last_col - 1, 10), value="REFRACTORY").font = title_font
+    if dash.get("page"):
+        ws.cell(row=3, column=max(last_col - 2, 9), value="Page : ")
+        ws.cell(row=3, column=max(last_col - 1, 10), value=dash["page"])
+    ws.cell(row=3, column=1, value=f"{dash.get('title') or ''} — {dash.get('source') or ''}").font = DATA_FONT
+    hdr = 20
+    ws.cell(row=hdr, column=1, value="MONTH")
+    for i, lab in enumerate(dash.get("col_labels") or [], start=2):
+        ws.cell(row=hdr, column=i, value=lab)
+    ws.cell(row=hdr, column=n + 2, value="Ave.")
+    ws.cell(row=hdr, column=n + 3, value="Total")
+    for c in range(1, last_col + 1):
+        cell = ws.cell(row=hdr, column=c)
+        cell.fill, cell.font, cell.alignment, cell.border = HEADER_FILL, HEADER_FONT, CENTER, THIN
+    for r_i, row in enumerate(dash.get("rows") or [], start=hdr + 1):
+        ws.cell(row=r_i, column=1, value=row["label"] or None)
+        vals = list(row.get("values") or [])
+        for c_i, v in enumerate(vals, start=2):
+            if row.get("key") in ("ave_life", "relining", "patching") and v in (None, 0, 0.0):
+                v = "-" if row.get("key") else None
+            ws.cell(row=r_i, column=c_i, value=v)
+        ws.cell(row=r_i, column=n + 2, value=row.get("ave"))
+        ws.cell(row=r_i, column=n + 3, value=row.get("total"))
+        for c in range(1, last_col + 1):
+            cell = ws.cell(row=r_i, column=c)
+            cell.font = BOLD_FONT if c == 1 else DATA_FONT
+            cell.alignment = CENTER
+            cell.border = THIN
+    ws.column_dimensions["A"].width = 20
+    for c in range(2, last_col + 1):
+        ws.column_dimensions[get_column_letter(c)].width = 10
+    warn_row = hdr + len(dash.get("rows") or []) + 2
+    for i, w in enumerate(dash.get("warnings") or []):
+        ws.cell(row=warn_row + i, column=1, value=w).font = Font(name=EXCEL_FONT_NAME, size=10, color="C00000")
+    if n:
+        chart = ScatterChart()
+        chart.title = "HEAT/TUNDISH"
+        chart.style = 13
+        chart.x_axis.title = "MONTH"
+        chart.y_axis.title = "HEAT/TUNDISH"
+        chart.legend = None
+        hpt_row = next((i for i, r in enumerate(dash["rows"], start=hdr + 1) if r.get("key") == "heat_per_tundish"), hdr + 3)
+        xref = Reference(ws, min_col=2, max_col=n + 1, min_row=hdr, max_row=hdr)
+        yref = Reference(ws, min_col=2, max_col=n + 1, min_row=hpt_row, max_row=hpt_row)
+        series = Series(yref, xref, title="HEAT/TUNDISH")
+        series.marker.symbol = "circle"
+        series.smooth = True
+        chart.series.append(series)
+        chart.height, chart.width = 8, 22
+        ws.add_chart(chart, "A4")
+    ws.print_area = f"A1:{get_column_letter(last_col)}{hdr + len(dash.get('rows') or [])}"
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth = 1
+
+
 def build_monthly_summary(
-    source_path: Path | str,
+    source_path: Path | str | list,
     *,
     excel_out: Path | str | None = None,
     start: tuple[int, int] | None = None,
     end: tuple[int, int] | None = None,
     unit_maps: tuple[dict, dict] | None = None,
+    group: str | None = None,
+    dashboard: dict[str, Any] | None = None,
 ) -> tuple[MonthlySummaryData, Path]:
     """Load → aggregate → optional month/year filter → write Excel.
 
     ``start`` / ``end`` are inclusive Jalali ``(year, month)`` bounds.
+    v1.7.20: ``source_path`` may be a list (three per-section files), ``group`` keeps one
+    section's rows, ``dashboard`` (services.monthly_sections.dashboard) adds the «مصرف» page.
     """
     ensure_dirs()
-    detail = load_monthly_detail(source_path)
+    if isinstance(source_path, (list, tuple)):
+        detail = load_monthly_details(source_path)
+    else:
+        detail = load_monthly_detail(source_path)
+    detail = filter_detail_by_group(detail, group)
+    if detail.empty:
+        raise ValueError("برای این بخش ردیفی در فایل مصرف ماهیانه نیست.")
     if unit_maps:
         from services.unit_source import apply_units
 
@@ -1003,6 +1103,8 @@ def build_monthly_summary(
     excel_out = Path(excel_out)
     excel_out.parent.mkdir(parents=True, exist_ok=True)
     wb = build_monthly_summary_workbook(data)
+    if dashboard and not dashboard.get("empty"):
+        add_dashboard_sheet(wb, dashboard)
     # template-locked: NOT finalize_workbook (no frozen header / autofit / page fit)
     from excel.table_style import mark_template_locked
 

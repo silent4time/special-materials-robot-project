@@ -55,9 +55,12 @@ def main() -> int:
 
     o = pd.DataFrame([{"id": "X1", "category_code": "", "quantity": 1, "product_name": "", "unit": ""}])
     n = pd.DataFrame([{"id": "X1", "category_code": "1473", "quantity": 4, "product_name": "فلت", "unit": "NO"}])
-    merged, _ = ms.merge_stock_update(ms.ensure_inventory_columns(o), ms.ensure_inventory_columns(n))
+    merged, info = ms.merge_stock_update(ms.ensure_inventory_columns(o), ms.ensure_inventory_columns(n))
     r = merged.iloc[0]
-    assert str(r["category_code"]) == "1473" and r["product_name"] == "فلت" and r["unit"] == "NO", r.to_dict()
+    # v1.7.20: a stock upload changes ONLY «موجودی»; blank code/name/unit are proposed for approval
+    assert float(r["quantity"]) == 4 and str(r["category_code"]) in ("", "nan") and str(r["product_name"]) in ("", "nan"), r.to_dict()
+    props = {(p["col"], p["new"]) for p in info.get("proposed_fills") or []}
+    assert props == {("category_code", "1473"), ("product_name", "فلت"), ("unit", "NO")}, props
 
     src = ms.ensure_inventory_columns(pd.DataFrame([{"id": "378121641252L", "category_code": "3781", "quantity": 1}]))
     rate_col = ri.RATE_COLS[0]

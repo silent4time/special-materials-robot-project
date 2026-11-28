@@ -92,6 +92,8 @@ async def _excel(request, db, user, file, pending, *, notice: str | None = None)
     if out.missing_alert:
         summary = summary + "\n\n" + out.missing_alert["text"]
         _notify_unit_alert(db, out.missing_alert, user)
+    if out.approval_requests or out.completion_alert:
+        file_upload.notify_outcome(db, out, user)
     headline = notice or f"✅ «{file_guides.TITLES.get(pending, pending)}» ثبت شد."
     return _page(request, db, user, message=headline, summary=summary, new_inbound=inbound)
 

@@ -681,6 +681,7 @@ file_entry_menu = upload_files_menu
 
 
 BTN_MS_PENDING = "📝 درخواست‌های در انتظار تأیید"
+BTN_MS_COMPLETE = "🆕 تکمیل رکوردهای جدید"
 BTN_RATES_IMPORT = "📥 ورود نرخ‌های مصرف"
 BTN_RATE_LOSS_OK = "⚠️ تأیید پاک شدن نرخ‌ها"
 CB_RATES_PREFIX = "ri|"
@@ -724,6 +725,7 @@ def main_source_file_menu(user: dict | None = None) -> dict:
         if user is not None and user.get("role") in perm.ADMINS:
             tail.append(BTN_MS_PENDING)
         rows.append(tail)
+        rows.append([BTN_MS_COMPLETE])
     else:
         rows = [[BTN_INV_DOWNLOAD, BTN_INV_LIST_CATEGORIES]]
     return _kb(rows, "main_source")
@@ -828,6 +830,17 @@ def critical_reno_inline_keyboard() -> dict:
             ]
         ]
     )
+
+
+# v1.7.20 «📄 خلاصه مصرف ماهیانه»: ۱ بیلت ۲ بلوم ۳ اسلب ۴ مجموع بخش‌ها
+BTN_MSUM_BILLET = "۱ بیلت"
+BTN_MSUM_BLOOM = "۲ بلوم"
+BTN_MSUM_SLAB = "۳ اسلب"
+BTN_MSUM_ALL = "۴ مجموع بخش‌ها"
+
+
+def monthly_section_menu() -> dict:
+    return _kb([[BTN_MSUM_BILLET, BTN_MSUM_BLOOM], [BTN_MSUM_SLAB, BTN_MSUM_ALL], [BTN_CANCEL]], "flow")
 
 
 def section_step_menu() -> dict:
@@ -1626,6 +1639,7 @@ def _button_features() -> dict[str, tuple[str, ...]]:
         BTN_FULL_REPLACE: (P.MAIN_SOURCE_EDIT,),
         BTN_INV_ADD_RECORD: (P.MAIN_SOURCE_EDIT,),
         BTN_MS_PENDING: (P.MAIN_SOURCE_EDIT,),
+        BTN_MS_COMPLETE: (P.MAIN_SOURCE_EDIT,),
         BTN_RATES_IMPORT: (P.MAIN_SOURCE_EDIT,),
         BTN_RATE_LOSS_OK: (P.MAIN_SOURCE_EDIT,),
         BTN_INV_EDIT_RECORD: (P.MAIN_SOURCE_EDIT,),

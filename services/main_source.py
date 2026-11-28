@@ -59,6 +59,7 @@ FIELD_LABELS_FA: dict[str, str] = {
     "shared": "اشتراکی",
     "critical_point": "نقطه بحرانی",
     "unit": "واحد",
+    "item_nature": "ماهیت کالا",
     "casting_floor": "سطح ریخته گری",
     "billet_renovation": "نوسازی تاندیش بیلت",
     "billet_patching": "پچینگ تاندیش بیلت",
@@ -68,6 +69,40 @@ FIELD_LABELS_FA: dict[str, str] = {
     "slab_patching": "پچینگ تاندیش اسلب",
     "rate_group": "گروه نرخ مشترک (ادغام)",
 }
+
+# v1.7.20 «ماهیت کالا»: free text in منبع اصلی; mapped (when possible) onto the plant
+# «مصرف» dashboard buckets. Unknown values stay as typed and map to None.
+NATURE_BUCKETS: tuple[str, ...] = ("COATING", "CASTABLE", "BRICK", "SPECIAL BRICK")
+_NATURE_ALIASES: dict[str, str] = {
+    "coating": "COATING", "کوتینگ": "COATING", "پوشش": "COATING", "پوششی": "COATING",
+    "castable": "CASTABLE", "کستبل": "CASTABLE", "کاستبل": "CASTABLE", "بتن": "CASTABLE", "بتون": "CASTABLE",
+    "brick": "BRICK", "آجر": "BRICK",
+    "special brick": "SPECIAL BRICK", "specialbrick": "SPECIAL BRICK", "special-brick": "SPECIAL BRICK",
+    "آجر ویژه": "SPECIAL BRICK", "آجر خاص": "SPECIAL BRICK", "قطعات ویژه": "SPECIAL BRICK",
+}
+
+
+def nature_bucket(value: object) -> str | None:
+    """«ماهیت کالا» → COATING / CASTABLE / BRICK / SPECIAL BRICK (None when unknown/blank)."""
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    text = " ".join(str(value).replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ").split()).casefold()
+    if not text:
+        return None
+    if text in _NATURE_ALIASES:
+        return _NATURE_ALIASES[text]
+    if "special" in text or "ویژه" in text:
+        return "SPECIAL BRICK"
+    for key, bucket in _NATURE_ALIASES.items():
+        if key in text:
+            return bucket
+    return None
+
 
 # File phrases for محل استفاده do NOT use ZWNJ (ریخته گری, not ریخته‌گری).
 # Casting-floor shroud labels stay distinct from tundish اسلب/بلوم/بیلت.
@@ -1086,11 +1121,14 @@ def merge_stock_update(
         if iid in pos:
             i = pos[iid]
             out.at[i, "quantity"] = row.get("quantity")
-            # fill only BLANK descriptive cells from the stock file (never overwrite)
+            # v1.7.20: a stock upload changes ONLY «موجودی». Blank descriptive cells that the
+            # file could fill are proposed to owner/manager instead (never written here).
             for col in ("product_name", "category_code", "unit"):
                 if col in out.columns and col in new.columns and _blank(out.at[i, col]) \
                         and not _blank(row.get(col)):
-                    out.at[i, col] = _norm_code4(row.get(col)) if col == "category_code" else row.get(col)
+                    val = _norm_code4(row.get(col)) if col == "category_code" else _cell_str(row.get(col))
+                    info.setdefault("proposed_fills", []).append(
+                        {"id": _cell_str(out.at[i, "id"]), "col": col, "old": "", "new": val})
             info["updated"] += 1
         else:
             rec = {c: (row.get(c) if c in new.columns else None) for c in out.columns}
@@ -1249,7 +1287,8 @@ def stock_update_note_fa(info: dict[str, Any], *, limit: int = 15) -> str:
         lines.append(
             f"➕ {len(added)} شناسهٔ جدید (با کد ۴ رقمی موجود) اضافه شد. ستون‌هایی که در همهٔ "
             "ردیف‌های همان کد یکسان بود کپی شد؛ ستون‌های متفاوت خالی ماند. تأمین‌کننده از شناسه "
-            "تعیین شد. «اولویت» را حتماً تنظیم کنید (پیش‌فرض ۱). تکمیل از «📦 منبع اصلی ← ✏️ ویرایش رکورد»:"
+            "تعیین شد. لطفاً اطلاعات این رکوردها را تکمیل کنید («اولویت» پیش‌فرض ۱): «📦 منبع اصلی ← 🆕 تکمیل رکوردهای جدید» "
+            "(وب: تنظیمات ← منبع اصلی ← 🆕 تکمیل رکوردهای جدید):"
         )
         for a in added[:limit]:
             lab = lambda cols: "، ".join(FIELD_LABELS_FA.get(c, c) for c in cols)  # noqa: E731
@@ -1314,8 +1353,9 @@ def fill_new_ids_from_same_code(
 ) -> tuple[pd.DataFrame | None, list[dict[str, Any]]]:
     """New ids keep code, id, description and quantity from the file.
 
-    Every other column is replaced by the value shared by the previous
-    source's rows of that same 4-digit code. If that code did not exist yet,
+    Every other column that is blank in the file is filled with the value shared by
+    the previous source's rows of that same 4-digit code (v1.7.20: a non-blank value
+    written in the file is kept). If that code did not exist yet,
     the other rows of the new file are used. An id that was already in the
     source is left exactly as the new file wrote it.
     """
@@ -1339,6 +1379,10 @@ def fill_new_ids_from_same_code(
         for col, val in pre.items():
             if col not in out.columns:
                 out[col] = None
+            # v1.7.20: a value the owner wrote in the file wins (e.g. «ماهیت کالا»,
+            # «شماره دستور کار»); same-code values only fill the file's blank cells.
+            if not _blank(out.at[i, col]):
+                continue
             out.at[i, col] = val
             applied.append(col)
         notes.append({
@@ -1371,3 +1415,223 @@ def new_id_sibling_note_fa(notes: list[dict[str, Any]], *, limit: int = 15) -> s
     if len(notes) > limit:
         lines.append(f"… و {len(notes) - limit} ردیف دیگر")
     return "\n".join(lines)
+
+
+# ------------------------------------------------------------------ v1.7.20 approval appliers
+# Every منبع اصلی change other than the «موجودی» column of an input-file upload goes
+# through services.main_source_approvals; these functions apply an approved request.
+def _json_safe(value: object) -> object:
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if hasattr(value, "item"):
+        try:
+            return value.item()
+        except Exception:  # noqa: BLE001
+            pass
+    return value
+
+
+def record_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """JSON-safe dict of one inventory row (all INVENTORY_COLUMNS)."""
+    return {c: _json_safe(row.get(c)) for c in INVENTORY_COLUMNS}
+
+
+def add_rows_bulk(db: Database, rows: list[Mapping[str, Any]], *, bale_user_id: str | int) -> dict[str, Any]:
+    """Append rows whose id is not yet in منبع اصلی (one persist). Existing ids are skipped."""
+    df = load_primary_frame(db, bale_user_id=bale_user_id)
+    if df is None:
+        df = ensure_inventory_columns(pd.DataFrame())
+    have = {_norm_id(v) for v in df.get("id", [])} - {""}
+    new_rows: list[dict[str, Any]] = []
+    skipped = 0
+    for rec in rows:
+        iid = _norm_id(rec.get("id"))
+        if not iid or iid in have:
+            skipped += 1
+            continue
+        have.add(iid)
+        row = {c: rec.get(c) for c in INVENTORY_COLUMNS}
+        row["category_code"] = _norm_code4(row.get("category_code"))
+        if _blank(row.get("priority")):
+            row["priority"] = 1
+        new_rows.append(row)
+    if new_rows:
+        df = pd.concat([df.astype(object), pd.DataFrame(new_rows, columns=INVENTORY_COLUMNS)], ignore_index=True)
+        persist_primary_frame(db, ensure_inventory_columns(df), bale_user_id=bale_user_id)
+    return {"added": len(new_rows), "skipped": skipped, "added_rows": new_rows}
+
+
+def apply_field_updates(db: Database, updates: list[Mapping[str, Any]], *, bale_user_id: str | int) -> dict[str, Any]:
+    """Write approved cell changes [{id, col, new}] (re-located by id; one persist)."""
+    df = load_primary_frame(db, bale_user_id=bale_user_id)
+    if df is None or df.empty:
+        raise ValueError("منبع اصلی هنوز آپلود نشده است.")
+    df = df.astype(object)
+    pos = {}
+    for i, v in zip(df.index, df["id"]):
+        pos.setdefault(_norm_id(v), i)
+    written = missing = 0
+    for u in updates:
+        col = str(u.get("col") or "")
+        idx = pos.get(_norm_id(u.get("id")))
+        if idx is None or col not in INVENTORY_COLUMNS or col == "id":
+            missing += 1
+            continue
+        val = u.get("new")
+        if col == "category_code":
+            val = _norm_code4(val)
+        elif col == "quantity":
+            val = pd.to_numeric(pd.Series([val]), errors="coerce").iloc[0]
+        df.at[idx, col] = val
+        written += 1
+    if written:
+        persist_primary_frame(db, df, bale_user_id=bale_user_id)
+    return {"written": written, "missing": missing}
+
+
+def staging_dir() -> Path:
+    d = UPLOAD_DIR / "main_source_staging"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def apply_staged_full_replace(db: Database, record: Mapping[str, Any], *, bale_user_id: str | int) -> dict[str, Any]:
+    """Approved «جایگزینی کامل منبع اصلی» from a non-approver: persist the staged clean file."""
+    path = Path(str(record.get("clean_path") or ""))
+    if not path.is_file():
+        raise FileNotFoundError("فایل آمادهٔ این درخواست پیدا نشد؛ دوباره آپلود شود.")
+    df = pd.read_excel(path, engine="openpyxl")
+    if df is None or df.empty:
+        raise ValueError("فایل درخواست ردیفی ندارد.")
+    new_codes = register_new_category_codes(db, df)
+    persist_primary_frame(db, df, bale_user_id=bale_user_id, raw_path=record.get("raw_path") or None)
+    return {"rows": int(len(df)), "new_codes": new_codes}
+
+
+def register_new_category_codes(db: Database, df: pd.DataFrame | None) -> list[str]:
+    """Authorized full-source replacement: 4-digit codes of the file that are not yet in the
+    category-code list are registered (else their rows would be invisible in reports)."""
+    if df is None or df.empty or "category_code" not in df.columns:
+        return []
+    known = known_category_codes(db)
+    if known is None:
+        return []
+    added: list[str] = []
+    for code in sorted({_norm_code4(v) for v in df["category_code"]} - {""}):
+        if code in known or not (code.isdigit() and len(code) == 4):
+            continue
+        try:
+            db.add_category_code(code)
+            added.append(code)
+        except Exception:  # noqa: BLE001
+            logger.warning("could not register category code %s", code)
+    return added
+
+
+def known_category_codes(db: Database) -> set[str] | None:
+    """Every registered 4-digit code (active or deliberately deactivated)."""
+    try:
+        return {str(r.get("code")) for r in db.list_category_codes(active_only=False)}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def file_category_codes(path: Path | str) -> set[str]:
+    """4-digit codes present in a منبع اصلی workbook (for the full-source allowlist)."""
+    try:
+        from excel.processor import load_excel
+
+        raw = load_excel(Path(path), strict_tundish=False)
+        raw = _normalize_columns(raw)
+    except Exception:  # noqa: BLE001
+        return set()
+    if "category_code" not in raw.columns:
+        return set()
+    return {c for c in (_norm_code4(v) for v in raw["category_code"]) if c.isdigit() and len(c) == 4}
+
+
+def is_surplus_change(updates: Mapping[str, Any], current: Mapping[str, Any] | None = None) -> bool:
+    """True when an edit would turn a record into کد 1800 (مازاد)."""
+    code = _norm_code4(updates.get("category_code")) if "category_code" in updates else ""
+    if code == SURPLUS_CATEGORY_CODE:
+        return _norm_code4((current or {}).get("category_code")) != SURPLUS_CATEGORY_CODE
+    return False
+
+
+def apply_segment_rule_to_ids(df: pd.DataFrame, ids: list[str]) -> pd.DataFrame:
+    """Apply the id → پیمانکار/شرکت rule only to the given (newly added) ids."""
+    from excel.id_parse import contractor_or_company_for_id
+
+    if df is None or df.empty or not ids or "id" not in df.columns:
+        return df
+    want = {_norm_id(i) for i in ids}
+    out = df.copy()
+    if "contractor_or_company" not in out.columns:
+        out["contractor_or_company"] = ""
+    out["contractor_or_company"] = out["contractor_or_company"].astype(object)
+    for idx, v in zip(out.index, out["id"]):
+        if _norm_id(v) in want:
+            lab = contractor_or_company_for_id(v)
+            if lab:
+                out.at[idx, "contractor_or_company"] = lab
+    return out
+
+
+def rows_for_approval(old: pd.DataFrame | None, new: pd.DataFrame | None,
+                      skipped: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Full records (sibling prefill + id rule) of stock-file rows that need approval."""
+    from excel.id_parse import contractor_or_company_for_id
+
+    if new is None or new.empty or not skipped:
+        return []
+    want = {_norm_id(r.get("id")) for r in skipped} - {""}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for _, row in new.iterrows():
+        iid = _norm_id(row.get("id"))
+        if iid not in want or iid in seen:
+            continue
+        seen.add(iid)
+        rec = {c: _json_safe(row.get(c)) if c in new.columns else None for c in INVENTORY_COLUMNS}
+        pre, _diff = sibling_defaults(old, row.get("category_code"))
+        for col, val in pre.items():
+            if _blank(rec.get(col)):
+                rec[col] = _json_safe(val)
+        rec["category_code"] = _norm_code4(rec.get("category_code"))
+        lab = contractor_or_company_for_id(rec.get("id"))
+        if lab:
+            rec["contractor_or_company"] = lab
+        if _blank(rec.get("priority")):
+            rec["priority"] = 1
+        out.append(rec)
+    return out
+
+
+def propose_usage_from_monthly(
+    db: Database,
+    monthly_df: pd.DataFrame | None,
+    *,
+    bale_user_id: str | int,
+) -> dict[str, Any]:
+    """Same rules as ``sync_usage_from_monthly`` but NOTHING is written: returns the cell
+    changes [{id, col='usage_location', old, new}] for an owner/manager approval request."""
+    loc_map = build_usage_location_map(monthly_df)
+    inv = load_primary_frame(db, bale_user_id=bale_user_id)
+    if inv is None or inv.empty:
+        return {"ok": False, "updates": [], "reason": "no_inventory"}
+    new_inv = inv
+    safe_map = usage_map_keeping_shroud_floors(inv, loc_map)
+    if safe_map:
+        new_inv, _n = apply_usage_locations(inv, safe_map, only_blank=False)
+    new_inv, _shroud = force_shroud_usage_locations(new_inv)
+    updates: list[dict[str, Any]] = []
+    for (_, a), (_, b) in zip(inv.iterrows(), new_inv.iterrows()):
+        before, after = _cell_str(a.get("usage_location")), _cell_str(b.get("usage_location"))
+        if before != after and _cell_str(a.get("id")):
+            updates.append({"id": _cell_str(a.get("id")), "col": "usage_location", "old": before, "new": after})
+    return {"ok": True, "updates": updates, "mapped": len(loc_map)}

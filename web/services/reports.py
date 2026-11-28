@@ -290,42 +290,56 @@ def generate_monthly_summary_web(
 
 
 def generate_monthly_summary_files(
-    db: Database, user: dict[str, Any]
+    db: Database, user: dict[str, Any], section: str | None = None
 ) -> tuple[Path | None, Path | None, str | None]:
-    """Latest monthly extract → PDF + Excel summary."""
+    """Monthly summary → PDF + Excel (same as the bot).
+
+    v1.7.20: ``section`` = billet / bloom / slab / all («مجموع بخش‌ها», default) → the
+    per-section file(s) + the «مصرف» page (table + HEAT/TUNDISH chart).
+    """
     from excel.monthly_summary import (
-        SUMMARY_FILE_NAME,
         build_monthly_summary,
         summary_sections_for_pdf,
     )
+    from services import monthly_sections as msec
 
+    choice = section if section in msec.CHOICE_ORDER else msec.ALL
     extract = db.get_latest_extracted_any("monthly_consumption")
     if not extract:
         extract = db.get_latest_extracted(user["bale_user_id"], "monthly_consumption")
-    if not extract:
-        return None, None, "فایل مصرف ماهیانه مواد یافت نشد."
-    source = None
+    legacy = None
     for key in ("raw_path", "clean_path"):
-        p = extract.get(key)
+        p = (extract or {}).get(key)
         if p and Path(str(p)).is_file():
-            source = Path(str(p))
+            legacy = Path(str(p))
             break
-    if source is None:
+    if legacy is None and not msec.has_any(db):
+        if not extract:
+            return None, None, "فایل مصرف ماهیانه مواد یافت نشد."
         return None, None, "مسیر فایل مصرف ماهیانه روی دیسک یافت نشد."
+    plan = msec.resolve_report(db, choice, legacy_path=legacy, legacy_label="آخرین فایل مصرف ماهیانه")
+    if plan["sources"] is None:
+        return None, None, f"فایل مصرف ماهیانهٔ «{msec.SECTION_FA.get(choice, choice)}» یافت نشد."
     try:
         ensure_dirs()
         from services.file_names import fa_stem, unique_dir
 
-        excel_path = unique_dir(REPORT_DIR, "web_monthly_summary") / f"{fa_stem('خلاصه مصرفی ماهیانه')}.xlsx"
-        data, excel_path = build_monthly_summary(source, excel_out=excel_path, unit_maps=main_source_maps(db))
+        title = f"خلاصه مصرفی ماهیانه — {msec.SECTION_FA.get(choice, '')}"
+        excel_path = unique_dir(REPORT_DIR, "web_monthly_summary") / f"{fa_stem(title)}.xlsx"
+        dash = plan.get("dashboard")
+        data, excel_path = build_monthly_summary(
+            plan["sources"], excel_out=excel_path, unit_maps=main_source_maps(db),
+            group=plan.get("group"), dashboard=dash,
+        )
         sections = summary_sections_for_pdf(data)
         path = Path(excel_path).with_suffix(".pdf")
         generate_monthly_summary_pdf(
             sections,
             grand_kg=data.grand_kg,
             output_path=path,
-            title="خلاصه مصرفی ماهیانه",
+            title=title,
             letterhead_path=letterhead_path(db),
+            dashboard=dash,
         )
         return path, Path(excel_path), None
     except ValueError as exc:

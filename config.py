@@ -226,6 +226,8 @@ REQUIRED_COLUMNS = {
         "shared",
         "critical_point",
         "unit",
+        # v1.7.20: «ماهیت کالا» (CASTABLE / SPECIAL BRICK / COATING / BRICK …)
+        "item_nature",
         "casting_floor",  # سطح ریخته گری (was other_areas / سایر نواحی)
         "billet_renovation",
         "billet_patching",

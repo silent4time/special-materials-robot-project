@@ -48,6 +48,12 @@ def _restore_previous_source(db: Any, user: dict, previous_clean: Path | None, l
     db.set_pending_file_type(user["bale_user_id"], None)
 
 
+def extract_stamp() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+
+
 @dataclass
 class UploadOutcome:
     ok: bool
@@ -58,6 +64,16 @@ class UploadOutcome:
     inbound_report: dict | None = None
     unit_alert: dict | None = None
     missing_alert: dict | None = None
+    # v1.7.20: owner/manager approval requests created by this upload (not yet notified)
+    approval_requests: list = None  # type: ignore[assignment]
+    # v1.7.20: new ids auto-added by a stock upload → uploader + owner/manager message
+    completion_alert: dict | None = None
+    # v1.7.20: per-section monthly consumption registration result
+    monthly_sections: dict | None = None
+
+    def __post_init__(self) -> None:
+        if self.approval_requests is None:
+            self.approval_requests = []
 
 
 def process_upload(
@@ -112,6 +128,12 @@ def process_upload(
     allowlist = None
     if pending == "product_inventory":
         allowlist = db.active_category_code_set()
+        if (upload_origin == "main_source" and not format_redirect_note
+                and perm.can(user, perm.MAIN_SOURCE_EDIT)):
+            # v1.7.20: a full منبع اصلی file defines its own 4-digit codes; codes never
+            # registered before are accepted (registered when the replacement is applied).
+            known = main_source_svc.known_category_codes(db) or set()
+            allowlist = set(allowlist or set()) | (main_source_svc.file_category_codes(dest) - known)
         if not allowlist:
             dest.unlink(missing_ok=True)
             return UploadOutcome(ok=False, kind="no_codes", pending=pending, text=(
@@ -173,6 +195,8 @@ def process_upload(
 
     new_kept = int(result.kept_row_count)
     merge_note = ""
+    approval_reqs: list[dict] = []
+    new_df_all = None
     stock_note = ""
     stock_info: dict = {}
     source_guard_error = ""
@@ -205,8 +229,32 @@ def process_upload(
             if replaced is None or getattr(replaced, "empty", True):
                 source_guard_error = "فایل جدید ردیفی ندارد؛ منبع اصلی تغییر نکرد."
                 raise RuntimeError("empty full replace")
+            from services import main_source_approvals as msa
+
+            if msa.needs_approval(user):
+                # v1.7.20: a non-owner/manager full replacement waits for approval; the live
+                # منبع اصلی is restored untouched and the prepared file is staged.
+                staged = main_source_svc.staging_dir() / f"full_{user['bale_user_id']}_{extract_stamp()}.xlsx"
+                write_clean_excel(replaced, staged, pending)
+                _restore_previous_source(db, user, previous_clean, latest_inv)
+                req_id = msa.submit(db, user, {
+                    "clean_path": str(staged), "raw_path": str(result.raw_path),
+                    "rows": int(len(replaced)), "prev_rows": prev_kept,
+                    "summary": main_source_svc.new_id_sibling_note_fa(sibling_notes).strip()[:1500],
+                }, kind="full_replace")
+                req = msa.get(db, req_id)
+                return UploadOutcome(
+                    ok=True, kind="approval", pending=pending, session=session,
+                    approval_requests=[req] if req else [],
+                    text=(f"📨 فایل کامل منبع اصلی ({len(replaced)} ردیف) آماده شد و درخواست #{req_id} "
+                          "برای تأیید مالک/مدیر فرستاده شد. تا تأیید، منبع اصلی فعلی بدون تغییر می‌ماند.\n"
+                          f"ثبت‌کننده: {actor_fa}"),
+                )
+            new_codes = main_source_svc.register_new_category_codes(db, replaced)
             write_clean_excel(replaced, result.clean_path, pending)
             result.kept_row_count = int(len(replaced))
+            if new_codes:
+                rate_note += f"\nکدهای دستهٔ تازهٔ فایل ثبت شد: {'، '.join(new_codes)}"
             merge_note = (
                 f"\nجایگزینی بدون ادغام: فایل قبلی ({prev_kept} ردیف) کنار گذاشته شد. "
                 f"نهایی {result.kept_row_count} ردیف."
@@ -227,6 +275,7 @@ def process_upload(
     elif old_df is not None and not old_df.empty:
         try:
             new_df = pd.read_excel(result.clean_path, engine="openpyxl")
+            new_df_all = new_df
             if pending == "product_inventory":
                 # منبع اصلی is the reference: a stock update never adds a new
                 # 4-digit code nor a NEW 1800 row; an authorized full-source
@@ -237,6 +286,21 @@ def process_upload(
                 skipped_note = main_source_svc.skipped_rows_note_fa(skipped)
                 if is_stock_upload:
                     inbound_rejected = list(skipped)
+                    # v1.7.20: those rows (new کد 1800 / unknown code) go to owner/manager approval
+                    pending_rows = main_source_svc.rows_for_approval(old_df, new_df_all, skipped)
+                    if pending_rows:
+                        from services import main_source_approvals as msa
+
+                        rid = msa.submit(db, user, {
+                            "rows": pending_rows,
+                            "reason": "از فایل «به‌روزرسانی موجودی انبار»؛ ردیف جدید کد 1800 یا کد ۴ رقمی تازه "
+                                      "فقط با تأیید مالک/مدیر به منبع اصلی اضافه می‌شود.",
+                        }, kind="add_many")
+                        req = msa.get(db, rid)
+                        if req:
+                            approval_reqs.append(req)
+                            skipped_note += (f"\n📨 درخواست #{rid} برای افزودن این {len(pending_rows)} ردیف "
+                                             "به مالک/مدیر فرستاده شد.")
                 if skipped:
                     logger.info(
                         "inventory upload: %d rows skipped (full_source=%s)",
@@ -245,12 +309,29 @@ def process_upload(
             if is_stock_upload:
                 merged, stock_info = main_source_svc.merge_stock_update(old_df, new_df)
                 stock_note = main_source_svc.stock_update_note_fa(stock_info)
+                fills = stock_info.get("proposed_fills") or []
+                if fills:
+                    from services import main_source_approvals as msa
+
+                    rid = msa.submit(db, user, {"title": "پر کردن خانه‌های خالی از فایل موجودی انبار",
+                                                "updates": fills}, kind="field_updates")
+                    req = msa.get(db, rid)
+                    if req:
+                        approval_reqs.append(req)
+                        stock_note += (f"\n📨 {len(fills)} خانهٔ خالی (شرح/کد/واحد) در فایل مقدار داشت؛ "
+                                       f"فقط با تأیید مالک/مدیر پر می‌شود (درخواست #{rid}).")
             else:
                 merged = merge_clean_frames(old_df, new_df, pending)
             if pending == "product_inventory":
                 from excel.id_parse import apply_id_segment_rule
 
-                merged, _old_mism = apply_id_segment_rule(merged)
+                if is_stock_upload:
+                    # v1.7.20: stock upload = only «موجودی» of existing rows changes; the id
+                    # rule (پیمانکار/شرکت) is applied to the NEW rows only.
+                    merged = main_source_svc.apply_segment_rule_to_ids(
+                        merged, [a["id"] for a in stock_info.get("added") or []])
+                else:
+                    merged, _old_mism = apply_id_segment_rule(merged)
                 if main_source_svc.rates_wiped(old_df, merged):
                     source_guard_error = main_source_svc.RATES_WIPED_FA
                     raise RuntimeError("rates would be wiped")
@@ -294,6 +375,8 @@ def process_upload(
     )
 
     catalog_note = ""
+    monthly_sections = None
+    completion_alert = None
     inbound_report = None
     inbound_note = ""
     if pending == "product_inventory":
@@ -306,6 +389,28 @@ def process_upload(
         except Exception:  # noqa: BLE001
             logger.warning("no-rates check failed")
         catalog_note += rate_note
+        if is_stock_upload and stock_info.get("added"):
+            # v1.7.20 (item 4): new ids with a known code → pending-completion list +
+            # message to the uploader AND owner/manager asking to complete the record.
+            try:
+                from services import source_completion as sc
+
+                live_now = pd.read_excel(result.clean_path, engine="openpyxl")
+                by_id = {main_source_svc._norm_id(r.get("id")): r for r in live_now.to_dict(orient="records")}
+                added_full = []
+                for a in stock_info["added"]:
+                    row = dict(by_id.get(main_source_svc._norm_id(a["id"])) or {})
+                    row.update({"id": a["id"], "category_code": a["category_code"],
+                                "product_name": a.get("product_name") or row.get("product_name")})
+                    row["prefilled"] = list(a.get("prefilled") or []) + ["contractor_or_company"]
+                    # «اولویت» of a stock-added id is only the default → always asked
+                    miss = sc.missing_fields(row)
+                    row["missing"] = miss if "priority" in miss else [*miss, "priority"]
+                    added_full.append(row)
+                sc.register(db, added_full, origin="stock_upload", by=user)
+                completion_alert = {"text": sc.notification_fa(added_full, actor=actor_fa), "items": added_full}
+            except Exception:  # noqa: BLE001
+                logger.exception("source completion registration failed")
         if is_stock_upload and uploaded_stock_df is not None:
             try:
                 live_after = pd.read_excel(result.clean_path, engine="openpyxl")
@@ -329,25 +434,39 @@ def process_upload(
                 "\nآپلود کامل منبع اصلی — پایه «گزارش اقلام ورودی به انبار» تغییر نکرد."
             )
     elif pending == "monthly_consumption":
+        # v1.7.20: «محل استفاده» from the monthly file is a منبع اصلی change other than
+        # stock → never written directly; proposed to owner/manager for approval.
         try:
             monthly_clean = pd.read_excel(result.clean_path, engine="openpyxl")
-            usage_sync = main_source_svc.sync_usage_from_monthly(
-                db,
-                monthly_clean,
-                bale_user_id=user["bale_user_id"],
-            )
-            if usage_sync.get("ok") and usage_sync.get("updated"):
+            usage = main_source_svc.propose_usage_from_monthly(
+                db, monthly_clean, bale_user_id=user["bale_user_id"])
+            if usage.get("updates"):
+                from services import main_source_approvals as msa
+
+                title = "محل استفاده از فایل مصرف ماهیانه"
+                msa.supersede_pending(db, kind="field_updates", title=title)
+                rid = msa.submit(db, user, {"title": title, "updates": usage["updates"]}, kind="field_updates")
+                req = msa.get(db, rid)
+                if req:
+                    approval_reqs.append(req)
                 catalog_note += (
-                    f"\nمحل استفاده در منبع اصلی برای "
-                    f"{usage_sync.get('updated', 0)} قلم به‌روز شد "
-                    f"(از {usage_sync.get('mapped', 0)} نگاشت مصرف)."
+                    f"\n📨 محل استفادهٔ {len(usage['updates'])} قلم منبع اصلی از این فایل قابل تکمیل/اصلاح است؛ "
+                    f"پس از تأیید مالک/مدیر اعمال می‌شود (درخواست #{rid})."
                 )
-            elif usage_sync.get("reason") == "no_inventory":
-                catalog_note += (
-                    "\n(منبع اصلی برای پر کردن محل استفاده هنوز موجود نیست.)"
-                )
+            elif usage.get("reason") == "no_inventory":
+                catalog_note += "\n(منبع اصلی برای پر کردن محل استفاده هنوز موجود نیست.)"
         except Exception as exc:  # noqa: BLE001
-            logger.warning("usage_location sync after monthly failed: %s", exc)
+            logger.warning("usage_location proposal after monthly failed: %s", exc)
+        try:
+            from services import monthly_sections as msec
+
+            monthly_sections = msec.register_upload(
+                db, raw_path=Path(result.raw_path), clean_path=Path(result.clean_path),
+                extract_id=extract_id, user=user)
+            catalog_note += monthly_sections.get("note_fa") or ""
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("monthly per-section registration failed")
+            catalog_note += "\n(" + user_errors.error_fa("ثبت بخش فایل مصرف ماهیانه انجام نشد", exc) + ")"
 
     label = FILE_TYPES[pending]["label_fa"]
     if is_stock_upload:
@@ -402,6 +521,8 @@ def process_upload(
     return UploadOutcome(
         ok=True, kind="ok", pending=pending, session=session, inbound_report=inbound_report,
         unit_alert=unit_alert, missing_alert=missing_alert,
+        approval_requests=approval_reqs, completion_alert=completion_alert,
+        monthly_sections=monthly_sections,
         text=(
             f"{head}\n"
             f"از {result.raw_row_count} ردیف خام، {new_kept} ردیف نگه داشته شد."
@@ -410,3 +531,36 @@ def process_upload(
             f"{actor_line}"
         ),
     )
+
+
+def notify_outcome(db: Any, out: UploadOutcome, user: dict, send=None) -> dict:
+    """Send what an upload produced to the people who must act (bot + web share this).
+
+    * every approval request → each owner/manager with ✅/❌ buttons;
+    * new-id completion message → uploader + every owner/manager.
+    ``send(chat_id, text, markup)``; None → best-effort Bale send from the web process.
+    """
+    from services import main_source_approvals as msa
+
+    sent = {"requests": 0, "completion": 0}
+    approver_ids = [str(u["bale_user_id"]) for u in msa.approvers(db)]
+
+    def _send(cid: str, text: str, markup: dict | None = None) -> bool:
+        try:
+            if send is not None:
+                send(cid, text, markup)
+                return True
+            return bool(msa.bale_send([cid], text, markup))
+        except Exception:  # noqa: BLE001
+            logger.warning("upload notify failed")
+            return False
+
+    for req in out.approval_requests or []:
+        for cid in approver_ids:
+            sent["requests"] += int(_send(cid, req.get("text") or msa.request_text_fa(req), msa.inline_markup(req["id"])))
+    if out.completion_alert and out.completion_alert.get("text"):
+        # the uploader already got the same list in the upload reply (stock_update_note_fa)
+        ids = [c for c in approver_ids if c != str(user["bale_user_id"])]
+        for cid in ids:
+            sent["completion"] += int(_send(cid, out.completion_alert["text"]))
+    return sent

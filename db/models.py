@@ -3263,19 +3263,69 @@ class Database:
             ).fetchone()
         return dict(row) if row else None
 
-    def get_main_goal_production_by_key(self, period_key: str) -> Optional[dict[str, Any]]:
+    # v1.7.20: PRODUCT (TON) of the per-section monthly consumption files (4-11/12/13) is the
+    # preferred tonnage source; «📝 آمار تولید» rows stay the fallback. ``raw=True`` returns
+    # the stored manual row only (edit/delete screens of «آمار تولید»).
+    def _section_tons_map(self) -> dict:
+        try:
+            from services import monthly_sections as _msec
+
+            return _msec.section_tons(self)
+        except Exception:  # noqa: BLE001
+            return {}
+
+    @staticmethod
+    def _ym_of_key(period_key: str) -> tuple[int, int] | None:
+        m = re.fullmatch(r"m:(\d{4})-(\d{2})", str(period_key or ""))
+        return (int(m.group(1)), int(m.group(2))) if m else None
+
+    def _overlay_production(self, row: Optional[dict[str, Any]], period_key: str, tons_map: dict) -> Optional[dict[str, Any]]:
+        ym = self._ym_of_key(period_key)
+        tons = tons_map.get(ym) if ym else None
+        if not tons:
+            return row
+        from services import monthly_sections as _msec
+
+        if row is None:
+            return _msec.synthesized_production_row(ym[0], ym[1], tons)
+        out = _msec.overlay_production_row(row, tons)
+        if out is not None and all(s in tons for s in _msec.SECTIONS):
+            out["source_status"] = "valid"
+            if (out.get("report_tab") or "") == "furnace":
+                out["report_tab"] = "monthly_sections"
+        return out
+
+    def get_main_goal_production_by_key(self, period_key: str, *, raw: bool = False) -> Optional[dict[str, Any]]:
         with self.connect() as conn:
             row = conn.execute(
                 "SELECT * FROM main_goal_production WHERE period_key = ?", (period_key,)
             ).fetchone()
-        return dict(row) if row else None
+        out = dict(row) if row else None
+        if raw:
+            return out
+        return self._overlay_production(out, period_key, self._section_tons_map())
 
-    def list_main_goal_production(self) -> list[dict[str, Any]]:
+    def list_main_goal_production(self, *, raw: bool = False) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM main_goal_production ORDER BY sort_key ASC, id ASC"
             ).fetchall()
-        return [dict(r) for r in rows]
+        out = [dict(r) for r in rows]
+        if raw:
+            return out
+        tons_map = self._section_tons_map()
+        if not tons_map:
+            return out
+        have = {r.get("period_key") for r in out}
+        merged = [self._overlay_production(r, r.get("period_key"), tons_map) for r in out]
+        for (y, m) in sorted(tons_map):
+            key = f"m:{y:04d}-{m:02d}"
+            if key not in have:
+                extra = self._overlay_production(None, key, tons_map)
+                if extra:
+                    merged.append(extra)
+        merged.sort(key=lambda r: (str(r.get("sort_key") or ""), r.get("id") or 0))
+        return merged
 
     def delete_main_goal_production(self, prod_id: int) -> bool:
         with self.connect() as conn:
@@ -3479,6 +3529,15 @@ class Database:
                 except sqlite3.OperationalError:
                     continue
                 keys.update(str(r["period_key"]) for r in rows if r["period_key"])
+        # v1.7.20: months whose three per-section monthly files give the tonnage
+        try:
+            from services import monthly_sections as _msec
+
+            for (y, m), tons in self._section_tons_map().items():
+                if all(s in tons for s in _msec.SECTIONS):
+                    keys.add(f"m:{y:04d}-{m:02d}")
+        except Exception:  # noqa: BLE001
+            pass
         return sorted(keys)
 
     def replace_main_goal_sequences(

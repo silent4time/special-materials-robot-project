@@ -52,6 +52,7 @@ BOT_TO_WEB = {
     "✏️ ویرایش رکورد": "/settings/main-source/edit",
     "➕ افزودن کد دسته": "/settings/main-source/categories/add",
     "📝 درخواست‌های در انتظار تأیید": "/settings/main-source/requests/{req_id}/{action}",
+    "🆕 تکمیل رکوردهای جدید": "/settings/main-source",
     "👥 کاربران": "/settings/users",
     "➕ اضافه کردن کاربر": "/settings/users/invite",
     "✏️ اصلاح نقش کاربر": "/settings/users/{target_id}/role",
