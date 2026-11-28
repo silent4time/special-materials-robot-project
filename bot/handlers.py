@@ -144,6 +144,7 @@ class BotApp:
         self._stale_once: set[str] = set()
         # pending analytics: mode + await month_range|my_*|range (day advanced)
         self._analysis_pending: dict[str, dict[str, Any]] = {}
+        self._msum_choice: dict[str, str] = {}  # v1.7.20 monthly summary section choice
         # uid -> {"key": menu key, "origin": menu that opened a flow} (uniform «⬅️ بازگشت»)
         self._nav: dict[str, dict[str, str]] = {}
         # «📦 جایگزینی کامل منبع اصلی» waiting for confirm
@@ -1912,6 +1913,10 @@ class BotApp:
             from services.unit_mismatch import send_alert as _send
 
             _send(self.client, self.db, out.missing_alert, uploader=str(user["bale_user_id"]))
+        if out.approval_requests or out.completion_alert:
+            # v1.7.20: owner/manager approval requests + new-id completion message
+            file_upload.notify_outcome(
+                self.db, out, user, send=lambda cid, text, markup=None: self.client.send_message(cid, text, markup))
 
     # ---------- 📊 گزارش جامع (merged «گزارش کلی مواد» + «PDF کامل تحلیل») ----------
     def on_comprehensive_prompt(self, message: dict) -> None:
@@ -2420,6 +2425,17 @@ class BotApp:
         res = ri.apply_plan(self.db, user, plan, overwrite=(act == "over"))
         if not res.get("ok"):
             self._reply(message, "⛔ " + str(res.get("error")), kb.main_source_file_menu(user))
+            return
+        if res.get("request"):
+            req = res["request"]
+            for appr in msa.approvers(self.db):
+                try:
+                    self.client.send_message(appr["bale_user_id"], req["text"], msa.inline_markup(req["id"]))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("approval notify failed: %s", exc)
+            log_activity(self.db, user, "main_source_request_submitted", item_id=req.get("subject") or "")
+            self._reply(message, f"📨 درخواست #{req['id']} (ورود نرخ‌های مصرف) ثبت شد؛ پس از تأیید مدیر/مالک "
+                                 "در منبع اصلی اعمال می‌شود.", kb.main_source_file_menu(user))
             return
         log_activity(self.db, user, "rates_import", filled=res["filled"], overwritten=res["overwritten"])
         self._reply(
@@ -2934,6 +2950,37 @@ class BotApp:
                                      reply_markup=msa.inline_markup(req["id"]))
         self._reply(message, f"{len(pending)} درخواست در انتظار تأیید.", kb.main_source_file_menu(user))
 
+    def on_source_completion_list(self, message: dict) -> None:
+        """v1.7.20 «🆕 تکمیل رکوردهای جدید» (web parity: /settings/main-source#completion)."""
+        from services import source_completion as sc
+
+        user = self._user_or_deny(message)
+        if not user:
+            return
+        if self._deny_technician(message, user, perm.MAIN_SOURCE_EDIT) or self._deny_main_source_edit(message, user):
+            return
+        items = sc.list_pending(self.db)
+        if not items:
+            self._reply(message, sc.pending_text_fa(items), kb.main_source_file_menu(user))
+            return
+        self.client.send_message(self._chat_id(message), sc.pending_text_fa(items), reply_markup=sc.inline_markup(items))
+
+    def _on_source_completion_callback(self, data: str, message: dict, user: dict, answer) -> None:
+        from services import source_completion as sc
+
+        if self._deny_technician(message, user, perm.MAIN_SOURCE_EDIT) or self._deny_main_source_edit(message, user):
+            answer("اجازهٔ ویرایش منبع اصلی را ندارید.", alert=True)
+            return
+        item_id = data[len(sc.CB_PREFIX):]
+        frame = main_source_svc.load_primary_frame(self.db, bale_user_id=str(user["bale_user_id"]))
+        idx, row = main_source_svc.find_row_by_id(frame, item_id) if frame is not None else (None, None)
+        if row is None:
+            sc.mark_done(self.db, item_id, by=user)
+            answer("این رکورد دیگر در منبع اصلی نیست.", alert=True)
+            return
+        answer()
+        self._begin_main_source_edit(message, user, {"pos": int(frame.index.get_loc(idx)), "row": row})
+
     def _on_main_source_request_callback(self, data: str, message: dict, user: dict, answer) -> None:
         try:
             _p, rid, act = data.split("|")
@@ -2958,11 +3005,11 @@ class BotApp:
             logger.info("could not edit approval message: %s", exc)
         if req.get("decided_by") == str(user["bale_user_id"]) and text.startswith(("✅", "❌", "اعمال")):
             log_activity(self.db, user, "main_source_request_" + ("approved" if req["status"] == "approved" else "rejected"),
-                         item_id=str((req.get("record") or {}).get("id") or ""))
+                         item_id=str((req.get("record") or {}).get("id") or req.get("subject") or ""))
             try:
                 self.client.send_message(
                     req["requester_id"],
-                    f"درخواست #{req['id']} شما برای «{(req.get('record') or {}).get('id')}»: {text}",
+                    f"درخواست #{req['id']} شما برای «{req.get('subject') or (req.get('record') or {}).get('id')}»: {text}",
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("requester notify failed: %s", exc)
@@ -3060,6 +3107,12 @@ class BotApp:
                     kb.inventory_edit_menu(user),
                 )
                 return True
+            if msa.needs_approval(user) and main_source_svc.is_surplus_change(updates, raw_row):
+                # v1.7.20: a record becomes کد 1800 only with owner/manager approval
+                full = {**main_source_svc.record_from_row(raw_row), **updates}
+                full["id"] = updates.get("id") or item_id
+                self._submit_main_source_request(message, user, full, allow_update=True)
+                return True
             try:
                 result = main_source_svc.upsert_row(
                     self.db, item_id, updates, bale_user_id=uid,
@@ -3068,6 +3121,13 @@ class BotApp:
             except (KeyError, ValueError) as exc:
                 self._reply(message, str(exc), kb.inventory_edit_menu(user))
                 return True
+            try:
+                from services import source_completion as _sc
+
+                _sc.mark_done(self.db, item_id, by=user)
+                _sc.mark_done(self.db, str(result.get("id") or ""), by=user)
+            except Exception:  # noqa: BLE001
+                logger.warning("completion mark failed")
             log_activity(
                 self.db, user, "edit_main_source_record",
                 item_id=str(result.get("id") or item_id),
@@ -4062,8 +4122,10 @@ class BotApp:
             return
         if self._deny_technician(message, user, perm.REPORT_MONTHLY_SUMMARY):
             return
+        from services import monthly_sections as msec
+
         source, _source_label = self._resolve_monthly_source(user)
-        if source is None:
+        if source is None and not msec.has_any(self.db):
             self._reply(
                 message,
                 "فایل مصرف ماهیانه مواد یافت نشد.\n"
@@ -4071,7 +4133,29 @@ class BotApp:
                 kb.analytics_menu(user),
             )
             return
+        # v1.7.20: ۱ بیلت ۲ بلوم ۳ اسلب ۴ مجموع بخش‌ها — then the month range
+        self._analysis_pending[str(user["bale_user_id"])] = {"mode": "monthly_summary", "await": "msum_section"}
+        self._reply(message, msec.CHOICE_PROMPT_FA, kb.monthly_section_menu())
+
+    def on_monthly_section_text(self, message: dict, text: str) -> bool:
+        uid = self._uid(message)
+        pending = self._analysis_pending.get(uid)
+        if not pending or pending.get("await") != "msum_section":
+            return False
+        from services import monthly_sections as msec
+
+        choice = msec.parse_choice(text)
+        if not choice:
+            self._reply(message, "یکی از گزینه‌ها را انتخاب کنید:\n" + msec.CHOICE_PROMPT_FA,
+                        kb.monthly_section_menu())
+            return True
+        user = self._user_or_deny(message)
+        if not user:
+            return True
+        self._clear_analysis_pending(uid)
+        self._msum_choice[str(uid)] = choice
         self._ask_month_year_range(message, user, "monthly_summary")
+        return True
 
     def on_month_year_range_choice(
         self,
@@ -4796,8 +4880,19 @@ class BotApp:
         end_ym: tuple[int, int],
         range_label: str,
     ) -> None:
-        """Build خلاصه مصرفی ماهیانه filtered to [start_ym .. end_ym]."""
-        source, source_label = self._resolve_monthly_source(user)
+        """Build خلاصه مصرفی ماهیانه filtered to [start_ym .. end_ym].
+
+        v1.7.20: section choice (بیلت/بلوم/اسلب/مجموع) → per-section file(s) + «مصرف» page.
+        """
+        from services import monthly_sections as msec
+
+        choice = self._msum_choice.pop(str(user["bale_user_id"]), None) or msec.ALL
+        legacy, legacy_label = self._resolve_monthly_source(user)
+        plan = msec.resolve_report(self.db, choice, legacy_path=legacy, legacy_label=legacy_label,
+                                   start=tuple(start_ym), end=tuple(end_ym))
+        source, source_label = plan["sources"], plan["label"]
+        choice_fa = msec.SECTION_FA.get(choice, "")
+        range_label = f"{range_label} — {choice_fa}"
         if source is None:
             self._reply(
                 message,
@@ -4816,12 +4911,15 @@ class BotApp:
             excel_path = out_dir / f"{fa_stem('خلاصه مصرفی ماهیانه', range_label)}.xlsx"
             from services.unit_source import main_source_maps
 
+            dash = plan.get("dashboard")
             data, excel_path = build_monthly_summary(
                 source,
                 unit_maps=main_source_maps(self.db),
                 excel_out=excel_path,
                 start=start_ym,
                 end=end_ym,
+                group=plan.get("group"),
+                dashboard=dash,
             )
             sections = summary_sections_for_pdf(data)
             pdf_title = f"خلاصه مصرفی ماهیانه — {range_label}"
@@ -4832,6 +4930,7 @@ class BotApp:
                 output_path=pdf_path,
                 title=pdf_title,
                 letterhead_path=self._letterhead_path(),
+                dashboard=dash,
             )
             month_sum = sum(float(s.get("total_kg") or 0) for s in data.month_sections)
             caption = (
@@ -4839,6 +4938,11 @@ class BotApp:
                 f"منبع: {source_label}\n"
                 f"جمع کل مصرفی: {_fmtn(data.grand_kg)} کیلوگرم"
             )
+            warn_lines = list(plan.get("warnings") or [])
+            if not dash or dash.get("empty"):
+                warn_lines.append("صفحهٔ «مصرف» ساخته نشد: برای این بخش/بازه فایل مصرف ماهیانهٔ دارای صفحهٔ «مصرف» ثبت نشده.")
+            if warn_lines:
+                self._reply(message, "\n".join(["⚠ توجه:"] + warn_lines[:8]))
             self._deliver_files(
                 message, user,
                 [("pdf", pdf_path, caption),
@@ -5420,6 +5524,14 @@ class BotApp:
                 return
             answer()
             self.on_assistant_ask_start(message)
+            return
+
+        if data.startswith("scp|"):
+            user = ensure_registered(self.db, uid, self._display_name(message))
+            if not user:
+                answer("شما در سیستم ثبت نشده‌اید.", alert=True)
+                return
+            self._on_source_completion_callback(data, message, user, answer)
             return
 
         if data.startswith(main_source_svc.CB_EDIT_PICK):
@@ -7786,6 +7898,9 @@ class BotApp:
         # optional section step (مصرف روزانه / گزارش جامع / مصرف بازه‌ای)
         if self.on_section_step_text(message, text):
             return
+        # v1.7.20 monthly summary: ۱ بیلت ۲ بلوم ۳ اسلب ۴ مجموع بخش‌ها
+        if self.on_monthly_section_text(message, text):
+            return
         # «📦 جایگزینی کامل منبع اصلی» confirm
         if text == kb.BTN_FULL_REPLACE_CONFIRM:
             self.on_full_replace_confirm(message)
@@ -8081,6 +8196,7 @@ class BotApp:
             kb.BTN_INV_ADD_CATEGORY: self.on_add_category_prompt,
             kb.BTN_INV_LIST_CATEGORIES: self.on_list_categories,
             kb.BTN_MS_PENDING: self.on_main_source_pending_list,
+            kb.BTN_MS_COMPLETE: self.on_source_completion_list,
             kb.BTN_RATES_IMPORT: self.on_rates_import_start,
             kb.BTN_RATE_LOSS_OK: self.on_rate_loss_ok,
             kb.BTN_INV_DOWNLOAD: self.on_inv_download,

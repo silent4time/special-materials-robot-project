@@ -515,10 +515,11 @@ async def user_activity_xlsx(
 
 @router.get("/monthly-summary")
 async def monthly_summary(
+    section: str = "all",
     user=Depends(require_feature(perm.REPORT_MONTHLY_SUMMARY)),
     db: Database = Depends(get_db),
 ):
-    path, _xlsx, err = report_svc.generate_monthly_summary_files(db, user)
+    path, _xlsx, err = report_svc.generate_monthly_summary_files(db, user, section)
     if err or not path:
         return RedirectResponse(f"/reports?err={quote(err or 'خطا')}", status_code=303)
     log_activity(db, user, "report_monthly_summary")
@@ -527,10 +528,11 @@ async def monthly_summary(
 
 @router.get("/monthly-summary.xlsx")
 async def monthly_summary_xlsx(
+    section: str = "all",
     user=Depends(require_feature(perm.REPORT_MONTHLY_SUMMARY)),
     db: Database = Depends(get_db),
 ):
-    _pdf, path, err = report_svc.generate_monthly_summary_files(db, user)
+    _pdf, path, err = report_svc.generate_monthly_summary_files(db, user, section)
     if err or not path:
         return RedirectResponse(f"/reports?err={quote(err or 'خطا')}", status_code=303)
     log_activity(db, user, "report_monthly_summary_xlsx")

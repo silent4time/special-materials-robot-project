@@ -127,6 +127,8 @@ COLUMN_ALIASES = {
     "origin": ["origin", "سازنده"],
     "shared": ["shared", "اشتراکی"],
     "critical_point": ["critical_point", "نقطه بحرانی", "نقطه_بحرانی"],
+    # v1.7.20: new منبع اصلی column «ماهیت کالا»
+    "item_nature": ["item_nature", "ماهیت کالا", "ماهیت_کالا", "ماهیت‌کالا", "ماهيت كالا", "ماهیت"],
     # Written by the importer (fill_merged_cells): id of a merged range that
     # crosses several 4-digit codes → one shared need (see analytics.critical_items).
     "rate_group": ["rate_group", "گروه نرخ مشترک", "گروه نرخ مشترک (ادغام)"],
@@ -383,6 +385,7 @@ def enrich_warehouse_inventory(df: pd.DataFrame) -> pd.DataFrame:
         "shared",
         "critical_point",
         "unit",
+        "item_nature",
         "casting_floor",
         "billet_renovation",
         "billet_patching",

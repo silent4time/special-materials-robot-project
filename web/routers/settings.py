@@ -57,7 +57,23 @@ def _main_source_context(
         "category_codes": db.list_category_codes(active_only=True),
         "can_edit": perm.can(user, perm.MAIN_SOURCE_EDIT),
         "rates_review": None,
+        "completion_items": _completion_items(db, user),
     }
+
+
+def _completion_items(db: Database, user: dict) -> list[dict]:
+    """v1.7.20 «🆕 تکمیل رکوردهای جدید» (same list as the bot button)."""
+    if not perm.can(user, perm.MAIN_SOURCE_EDIT):
+        return []
+    try:
+        from services import source_completion as sc
+
+        items = sc.list_pending(db)
+        for it in items:
+            it["missing_fa"] = "، ".join(main_source_svc.FIELD_LABELS_FA.get(c, c) for c in it.get("missing") or [])
+        return items
+    except Exception:  # noqa: BLE001
+        return []
 
 
 @router.get("/web-login")
@@ -248,10 +264,27 @@ async def main_source_edit(
         updates = main_source_svc.collect_edit_updates(current, answers)
         if not updates:
             raise ValueError("تغییری ثبت نشد؛ همهٔ فیلدها همان مقدار قبلی را دارند (خانهٔ خالی = مقدار قبلی).")
+        if msa.needs_approval(user) and main_source_svc.is_surplus_change(updates, current):
+            # v1.7.20: a record becomes کد 1800 only with owner/manager approval (same as bot)
+            full = {**main_source_svc.record_from_row(current), **updates}
+            full["id"] = updates.get("id") or lookup_id or main_source_svc._cell_str(current.get("id"))
+            req_id = msa.submit(db, user, full, allow_update=True)
+            log_activity(db, user, "main_source_request_submitted", item_id=full.get("id") or "")
+            msa.bale_send([u["bale_user_id"] for u in msa.approvers(db)],
+                          msa.request_text_fa(msa.get(db, req_id)), msa.inline_markup(req_id))
+            return render(request, "settings_main_source.html", _main_source_context(
+                db, user, message=f"📨 درخواست #{req_id} ثبت شد؛ پس از تأیید مدیر/مالک اعمال می‌شود."))
         result = main_source_svc.upsert_row(
             db, lookup_id or main_source_svc._cell_str(current.get("id")), updates,
             bale_user_id=user["bale_user_id"], row_pos=row_pos,
         )
+        try:
+            from services import source_completion as _sc
+
+            _sc.mark_done(db, lookup_id, by=user)
+            _sc.mark_done(db, str(result.get("id") or ""), by=user)
+        except Exception:  # noqa: BLE001
+            pass
         log_activity(
             db, user, "web_edit_main_source_record",
             item_id=str(result.get("id") or lookup_id),
@@ -336,9 +369,9 @@ async def main_source_request_decide(
     ok = req is not None and req.get("decided_by") == str(user["bale_user_id"]) and text.startswith(("✅", "❌", "اعمال"))
     if ok:
         log_activity(db, user, "main_source_request_" + ("approved" if req["status"] == "approved" else "rejected"),
-                     item_id=str((req.get("record") or {}).get("id") or ""))
+                     item_id=str((req.get("record") or {}).get("id") or req.get("subject") or ""))
         msa.bale_send([req["requester_id"]],
-                      f"درخواست #{req['id']} شما برای «{(req.get('record') or {}).get('id')}»: {text}")
+                      f"درخواست #{req['id']} شما برای «{req.get('subject') or (req.get('record') or {}).get('id')}»: {text}")
     return render(request, "settings_main_source.html",
                   _main_source_context(db, user, message=text if ok else None, error=None if ok else text),
                   status_code=200 if ok else 400)
@@ -357,6 +390,10 @@ async def main_source_upload(
 
     out = await run_excel_upload(db, user, file, "product_inventory", origin="main_source",
                                  allow_rate_loss=bool(allow_rate_loss))
+    if out.ok and (out.approval_requests or out.completion_alert):
+        from services import file_upload as _fu
+
+        _fu.notify_outcome(db, out, user)
     return render(
         request,
         "settings_main_source.html",
@@ -686,6 +723,13 @@ async def rates_import_apply(
     if not res.get("ok"):
         return render(request, "settings_main_source.html",
                       _main_source_context(db, user, error="⛔ " + str(res.get("error"))), status_code=400)
+    if res.get("request"):
+        req = res["request"]
+        msa.bale_send([u["bale_user_id"] for u in msa.approvers(db)], req["text"], msa.inline_markup(req["id"]))
+        log_activity(db, user, "main_source_request_submitted", item_id=req.get("subject") or "")
+        return render(request, "settings_main_source.html", _main_source_context(
+            db, user, message=f"📨 درخواست #{req['id']} (ورود نرخ‌های مصرف) ثبت شد؛ پس از تأیید مدیر/مالک "
+                              "در منبع اصلی اعمال می‌شود."))
     log_activity(db, user, "web_rates_import", filled=res["filled"], overwritten=res["overwritten"])
     msg = (f"✅ نرخ‌های مصرف ذخیره شد: {res['filled']} خانهٔ خالی پر شد"
            + (f"، {res['overwritten']} مغایرت جایگزین شد" if res["overwritten"] else "")

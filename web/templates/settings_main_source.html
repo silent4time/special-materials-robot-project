@@ -34,7 +34,7 @@
 {% if can(user, "main_source_edit") %}
 <div class="card">
   <h2>آپلود فایل اکسل</h2>
-  <p class="muted">شیت «ریز اطلاعات». فایل جدید جای منبع اصلی را می‌گیرد. ردیف جدید کد چهاررقمی، شناسه، شرح و موجودی را از فایل می‌گیرد و بقیهٔ ستون‌ها از همان کد چهاررقمی پر می‌شود.</p>
+  <p class="muted">شیت «ریز اطلاعات» (ستون «ماهیت کالا» هم پذیرفته می‌شود). فایل جدید جای منبع اصلی را می‌گیرد. ردیف جدید کد چهاررقمی، شناسه، شرح و موجودی را از فایل می‌گیرد و بقیهٔ ستون‌ها از همان کد چهاررقمی پر می‌شود. کد دستهٔ ۴ رقمیِ تازهٔ فایل خودکار ثبت می‌شود.{% if needs_approval %} جایگزینی کامل شما پس از تأیید مالک یا مدیر اعمال می‌شود.{% endif %}</p>
   <form method="post" action="/settings/main-source/upload" enctype="multipart/form-data">
     <input type="file" name="file" accept=".xlsx,.xlsm" required>
     <p style="margin-top:1rem"><button type="submit">جایگزینی کامل</button></p>
@@ -95,13 +95,29 @@
   {% endif %}
 </div>
 
+{% if completion_items %}
+<div class="card" id="completion">
+  <h2>🆕 تکمیل رکوردهای جدید ({{ completion_items|length }})</h2>
+  <p class="muted">این شناسه‌ها با کد ۴ رقمی موجود از فایل موجودی انبار اضافه شدند. تأمین‌کننده از شناسه و ستون‌های یکسانِ هم‌کدها (مثل ماهیت کالا، اشتراکی، واحد) خودکار پر شد؛ بقیه را تکمیل کنید.</p>
+  <ul>
+  {% for it in completion_items %}
+    <li><a href="/settings/main-source/edit?q={{ it.item_id|urlencode }}#edit-record">✏️ {{ it.item_id }}</a> (کد {{ it.category_code or '—' }}) {{ it.product_name }}{% if it.missing_fa %}<br><span class="muted">خالی: {{ it.missing_fa }}</span>{% endif %}</li>
+  {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
 {% if is_approver and pending_requests %}
 <div class="card">
-  <h2>📝 درخواست‌های افزودن رکورد در انتظار تأیید ({{ pending_requests|length }})</h2>
+  <h2>📝 درخواست‌های منبع اصلی در انتظار تأیید ({{ pending_requests|length }})</h2>
   {% for r in pending_requests %}
   <div style="border-top:1px solid #ddd;padding:.5rem 0">
+    {% if r.kind and r.kind != 'add' %}
+    <pre style="white-space:pre-wrap">{{ r.text }}</pre>
+    {% else %}
     <strong>#{{ r.id }}</strong> — {{ r.requester_name or r.requester_id }} — {% if r.allow_update %}جایگزینی رکورد موجود{% else %}رکورد جدید{% endif %}
     <ul>{% for k, v in r.record.items() %}{% if v %}<li>{{ labels.get(k, k) }}: {{ v }}</li>{% endif %}{% endfor %}</ul>
+    {% endif %}
     <form method="post" action="/settings/main-source/requests/{{ r.id }}/approve" style="display:inline"><button type="submit">✅ تایید</button></form>
     <form method="post" action="/settings/main-source/requests/{{ r.id }}/reject" style="display:inline"><button type="submit">❌ رد</button></form>
   </div>

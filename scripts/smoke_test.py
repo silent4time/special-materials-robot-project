@@ -1302,6 +1302,7 @@ def main() -> int:
         "shared",
         "critical_point",
         "unit",
+        "item_nature",  # v1.7.20 ماهیت کالا
         "casting_floor",
         "billet_renovation",
         "billet_patching",

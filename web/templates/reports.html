@@ -26,6 +26,21 @@
     {% if can(user, "report.surplus") %}<a class="btn" href="/reports/surplus.xlsx">📦 مواد مازاد (اکسل)</a>{% endif %}
     {% if can(user, "report.monthly_summary") %}<a class="btn" href="/reports/monthly-summary">📄 خلاصه مصرف ماهیانه (PDF)</a>{% endif %}
     {% if can(user, "report.monthly_summary") %}<a class="btn" href="/reports/monthly-summary.xlsx">📄 خلاصه مصرف ماهیانه (اکسل)</a>{% endif %}
+  </div>
+  {% if can(user, "report.monthly_summary") %}
+  <div class="card" id="monthly-summary-sections">
+    <h3>📄 خلاصه مصرف ماهیانه — انتخاب بخش</h3>
+    <p class="muted">خروجی شامل صفحهٔ «مصرف» (جدول + نمودار HEAT/TUNDISH با برچسب‌های انگلیسی کارخانه) و خلاصهٔ مصرفی است.
+      «مجموع بخش‌ها» = جمع سه فایل بیلت (4-13)، بلوم (4-12) و اسلب (4-11)؛ نسبت‌ها از روی جمع‌ها دوباره حساب می‌شوند.</p>
+    <table class="table"><thead><tr><th>بخش</th><th>PDF</th><th>اکسل</th></tr></thead><tbody>
+      <tr><td>۱ بیلت</td><td><a class="btn" href="/reports/monthly-summary?section=billet">PDF</a></td><td><a class="btn" href="/reports/monthly-summary.xlsx?section=billet">اکسل</a></td></tr>
+      <tr><td>۲ بلوم</td><td><a class="btn" href="/reports/monthly-summary?section=bloom">PDF</a></td><td><a class="btn" href="/reports/monthly-summary.xlsx?section=bloom">اکسل</a></td></tr>
+      <tr><td>۳ اسلب</td><td><a class="btn" href="/reports/monthly-summary?section=slab">PDF</a></td><td><a class="btn" href="/reports/monthly-summary.xlsx?section=slab">اکسل</a></td></tr>
+      <tr><td>۴ مجموع بخش‌ها</td><td><a class="btn" href="/reports/monthly-summary?section=all">PDF</a></td><td><a class="btn" href="/reports/monthly-summary.xlsx?section=all">اکسل</a></td></tr>
+    </tbody></table>
+  </div>
+  {% endif %}
+  <div class="report-actions">
     {% if can(user, "main_goal") %}<a class="btn" href="/reports/main-goal">پیش بینی مواد بر حسب تناژ تولید</a>{% endif %}
   </div>
   <p class="muted">«⚠️ پوشش کوتاه‌مدت»: روزهای پوشش = موجودی فعلی ÷ میانگین مصرف روزانهٔ ۳۰ روز اخیر.

@@ -292,6 +292,15 @@ def apply_plan(db: Any, user: dict, plan: Plan, *, overwrite: bool = False) -> d
     changes = list(plan.fills) + (list(plan.conflicts) if overwrite else [])
     if not changes:
         return {"ok": True, "filled": 0, "overwritten": 0, "backup": ""}
+    from services import main_source_approvals as msa
+
+    if msa.needs_approval(user):
+        # v1.7.20: rate cells of منبع اصلی change only with owner/manager approval.
+        ups = [{"id": ch["id"], "col": ch["col"], "old": "" if ch.get("old") is None else str(ch.get("old")),
+                "new": ch["new"] if not hasattr(ch["new"], "item") else ch["new"].item()} for ch in changes]
+        rid = msa.submit(db, user, {"title": "ورود نرخ‌های مصرف", "updates": ups}, kind="field_updates")
+        return {"ok": True, "filled": len(plan.fills), "overwritten": len(plan.conflicts) if overwrite else 0,
+                "backup": "", "request": msa.get(db, rid)}
     source = ms.load_primary_frame(db, bale_user_id=user["bale_user_id"])
     if source is None or source.empty:
         return {"ok": False, "error": "منبع اصلی پیدا نشد."}

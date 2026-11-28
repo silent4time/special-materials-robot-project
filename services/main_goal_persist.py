@@ -322,6 +322,18 @@ def _missing_parts(db: Any, period_key: str) -> list[str]:
     return missing
 
 
+def _tonnage_source_note(prod: dict | None) -> str:
+    """v1.7.20: which sections' tonnage came from the per-section monthly files."""
+    if not prod or prod.get("tonnage_source") != "monthly_sections":
+        return ""
+    from services import monthly_sections as msec
+
+    secs = prod.get("tonnage_sections") or []
+    if len(secs) == len(msec.SECTIONS):
+        return msec.TONNAGE_NOTE_FA
+    return msec.TONNAGE_NOTE_FA + " — فقط " + "، ".join(msec.SECTION_FA[s] for s in secs) + " (بقیه از آمار تولید)"
+
+
 def provisional_text_fa(tons: float | None) -> str:
     """One wording everywhere (bot + web) for a furnace-tab-only month."""
     t = f"{float(tons):,.0f} تن" if tons else "—"
@@ -382,7 +394,8 @@ def month_completeness(db: Any) -> list[dict[str, Any]]:
                 "production_note": (
                     PROVISIONAL_LABEL_FA if is_provisional_production(prod)
                     else ("⚠ پارسر ریخته‌گری اعتبارسنجی نشده"
-                          if (prod or {}).get("source_status") == STATUS_CASTING_UNVALIDATED else "")
+                          if (prod or {}).get("source_status") == STATUS_CASTING_UNVALIDATED
+                          else _tonnage_source_note(prod))
                 ),
                 "provisional_total_tons": (
                     float((prod or {}).get("total_tons") or 0) if is_provisional_production(prod) else None

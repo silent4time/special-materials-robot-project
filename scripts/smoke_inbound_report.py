@@ -207,7 +207,8 @@ def main() -> int:
         assert list(rep["lines"][0].keys()) and set(svc.INBOUND_COLUMNS) <= set(rep["lines"][0]), rep["lines"][0]
         summ = {r["کد دسته"]: r for r in rep["summary"]}
         assert summ["1203"]["تعداد کل اقلام"] == 4 and summ["1203"]["جمع مقدار ورودی"] == 43, summ
-        up_msg = [m for m in client.msgs if not m.startswith("✅ گزارش اقلام ورودی ارسال")][-1]
+        # v1.7.20: owner/manager approval requests (📝 …) may follow the upload reply
+        up_msg = [m for m in client.msgs if not m.startswith(("✅ گزارش اقلام ورودی ارسال", "📝 درخواست"))][-1]
         assert "📥 اقلام ورودی به انبار" in up_msg and "4 قلم" in up_msg and "⛔" in up_msg, up_msg
         # upload rules unchanged: rejected rows not added, new known-code id added
         live = set(load_primary_frame(db, bale_user_id="901")["id"].astype(str))

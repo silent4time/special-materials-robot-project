@@ -42,6 +42,7 @@ def test_keyboard_shapes() -> None:
         ("analytics_menu", lambda: kb.analytics_menu(owner)),
         ("critical_items_menu", kb.critical_items_menu),
         ("section_step_menu", kb.section_step_menu),
+        ("monthly_section_menu", kb.monthly_section_menu),
         ("n_tundish_section_menu", kb.n_tundish_section_menu),
         ("n_tundish_count_menu", kb.n_tundish_count_menu),
         ("n_tundish_mode_menu", kb.n_tundish_mode_menu),
