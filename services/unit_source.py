@@ -48,7 +48,12 @@ def maps_from_inventory(inv: pd.DataFrame | None) -> tuple[dict[str, str], dict[
         if not u or u.lower() == "nan":
             continue
         iid = _norm_id(r.get("id"))
-        if iid:
+        try:
+            from excel.id_parse import is_usable_material_id
+            usable = is_usable_material_id(r.get("id"))
+        except Exception:  # noqa: BLE001
+            usable = bool(iid)
+        if iid and usable:
             by_id.setdefault(iid, u)
         code = _norm_code(r.get("category_code"))
         if code:

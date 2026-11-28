@@ -104,6 +104,42 @@ def nature_bucket(value: object) -> str | None:
     return None
 
 
+def is_excluded_from_monthly_stats(value: object) -> bool:
+    """True when «ماهیت کالا» is «0»: the item is outside our cost center.
+
+    Such an item stays in stock, critical items, needs, inbound, requests, and
+    item-level consumption queries. It is left out only of the monthly
+    consumption report's groupings and totals (خلاصه مصرفی ماهیانه).
+    """
+    if value is None:
+        return False
+    try:
+        if pd.isna(value):
+            return False
+    except (TypeError, ValueError):
+        pass
+    text = str(value).strip().translate(str.maketrans("۰٠", "00"))
+    return text == "0"
+
+
+def monthly_stats_exclude_ids(inventory: pd.DataFrame | None) -> set[str]:
+    """Usable ids whose ماهیت کالا is «0» (to drop from the monthly summary only)."""
+    from excel.id_parse import is_usable_material_id
+
+    if inventory is None or getattr(inventory, "empty", True):
+        return set()
+    if "item_nature" not in inventory.columns or "id" not in inventory.columns:
+        return set()
+    out: set[str] = set()
+    for _, row in inventory.iterrows():
+        if not is_excluded_from_monthly_stats(row.get("item_nature")):
+            continue
+        iid = _norm_id(row.get("id"))
+        if iid and is_usable_material_id(row.get("id")):
+            out.add(iid)
+    return out
+
+
 # File phrases for محل استفاده do NOT use ZWNJ (ریخته گری, not ریخته‌گری).
 # Casting-floor shroud labels stay distinct from tundish اسلب/بلوم/بیلت.
 SHROUD_SLAB_LABEL = "سطح ریخته گری اسلب"
@@ -273,6 +309,9 @@ def build_usage_location_map(monthly_df: pd.DataFrame | None) -> dict[str, str]:
                 iid = _norm_id(name.split(" - ", 1)[0])
             else:
                 continue
+        from excel.id_parse import is_usable_material_id
+        if not is_usable_material_id(iid):
+            continue
         label = location_label_from_consumption_row(row)
         if not label:
             continue
@@ -768,15 +807,27 @@ def filter_inventory_upload(
     """
     if new is None or new.empty or old is None or old.empty:
         return new, []
+    from excel.id_parse import is_usable_material_id
+
     old_ids = {_norm_id(v) for v in old.get("id", [])} - {""}
     old_codes = {_norm_code4(v) for v in old.get("category_code", [])} - {""}
+    old_id_counts: dict[str, int] = {}
+    for v in old.get("id", []):
+        k = _norm_id(v)
+        if k:
+            old_id_counts[k] = old_id_counts.get(k, 0) + 1
     keep_mask = []
     skipped: list[dict[str, Any]] = []
     for _, row in new.iterrows():
         iid = _norm_id(row.get("id"))
         code = _norm_code4(row.get("category_code"))
         reason = ""
-        if iid not in old_ids and not allow_new_codes:
+        if not allow_new_codes and iid and (
+            not is_usable_material_id(row.get("id")) or old_id_counts.get(iid, 0) > 1
+        ):
+            # v1.7.21: placeholder / non-unique ids never match or update source rows
+            reason = "شناسه موقت است و موجودی انبار با آن هم‌خوانی داده نمی‌شود"
+        elif iid not in old_ids and not allow_new_codes:
             if code == SURPLUS_CATEGORY_CODE:
                 reason = "ردیف جدید کد 1800 (مازاد) — فقط با «افزودن رکورد» یا آپلود کامل منبع اصلی"
             elif code not in old_codes:
@@ -828,7 +879,8 @@ def apply_usage_locations(
     updated = 0
     for idx, row in out.iterrows():
         iid = _norm_id(row.get("id"))
-        if not iid or iid not in norm_map:
+        from excel.id_parse import is_usable_material_id
+        if not iid or not is_usable_material_id(row.get("id")) or iid not in norm_map:
             continue
         new_val = norm_map[iid]
         old_val = _cell_str(row.get("usage_location"))
@@ -1110,12 +1162,22 @@ def merge_stock_update(
         if col not in out.columns:
             out[col] = None
     out = out.astype({c: object for c in out.columns})
-    pos = {_norm_id(v): i for i, v in zip(out.index, out["id"])}
+    from excel.id_parse import is_usable_material_id
+
+    # v1.7.21: a stock file never matches by a placeholder (no digits) or by an id
+    # that is not unique in منبع اصلی (several items may share «xxxxxxxxxxxxx»).
+    counts: dict[str, int] = {}
+    for v in out["id"]:
+        k = _norm_id(v)
+        if k:
+            counts[k] = counts.get(k, 0) + 1
+    pos = {_norm_id(v): i for i, v in zip(out.index, out["id"])
+           if is_usable_material_id(v) and counts.get(_norm_id(v), 0) == 1}
     seen: set[str] = set()
     added_rows: list[dict[str, Any]] = []
     for _, row in new.iterrows():
         iid = _norm_id(row.get("id"))
-        if not iid:
+        if not iid or not is_usable_material_id(row.get("id")) or counts.get(iid, 0) > 1:
             continue
         seen.add(iid)
         if iid in pos:

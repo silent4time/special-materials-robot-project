@@ -69,14 +69,39 @@ CONTRACTOR_LABEL_FA = "پیمانکار"
 COMPANY_LABEL_FA = "شرکت"
 
 
-def is_contractor_material_id(raw: object) -> bool | None:
-    """True = contractor, False = company, None = id too short / blank."""
+def normalize_material_id(raw: object) -> str:
+    """Trim, drop a trailing «.0», collapse spaces. Empty / nan → ""."""
     if raw is None:
-        return None
+        return ""
     text = "".join(str(raw).split())
     if text.endswith(".0") and text[:-2].isdigit():
         text = text[:-2]
-    if not text or text.lower() == "nan" or len(text) < 8:
+    if not text or text.lower() in {"nan", "none"}:
+        return ""
+    return text
+
+
+def looks_like_plant_id(raw: object) -> bool:
+    """True for a plant شناسه مواد whose first 8 characters are digits (e.g. 378700009002G)."""
+    text = normalize_material_id(raw)
+    return len(text) >= 8 and text[:8].isdigit()
+
+
+def is_usable_material_id(raw: object) -> bool:
+    """True when the token can serve as an item id (it contains at least one digit).
+
+    Placeholder values like «xxxxxxxxxxxxx» (no digits; items that do not have an id
+    yet) are not usable: they must not drive the پیمانکار/شرکت rule, and a stock
+    upload must never match or overwrite rows by this token.
+    """
+    text = normalize_material_id(raw)
+    return bool(text) and any(ch.isdigit() for ch in text)
+
+
+def is_contractor_material_id(raw: object) -> bool | None:
+    """True = contractor, False = company, None = id cannot tell (blank, short, or placeholder)."""
+    text = normalize_material_id(raw)
+    if not looks_like_plant_id(text):
         return None
     return text[4:8] == CONTRACTOR_ID_MARKER
 

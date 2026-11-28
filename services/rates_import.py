@@ -147,8 +147,10 @@ def build_plan(source: pd.DataFrame | None, incoming: pd.DataFrame) -> Plan:
     src_codes = src["category_code"].map(_code)
     by_id: dict[str, list[int]] = {}
     by_code: dict[str, list[int]] = {}
+    from excel.id_parse import is_usable_material_id
+
     for idx, (i, c) in enumerate(zip(src_ids, src_codes)):
-        if i:
+        if i and is_usable_material_id(src.iloc[idx].get("id") if "id" in src.columns else i):
             by_id.setdefault(i, []).append(idx)
         if c:
             by_code.setdefault(c, []).append(idx)
