@@ -4909,9 +4909,11 @@ class BotApp:
 
             out_dir = unique_dir(REPORT_DIR, "monthly_summary")
             excel_path = out_dir / f"{fa_stem('خلاصه مصرفی ماهیانه', range_label)}.xlsx"
+            from services.main_source import load_primary_frame, monthly_stats_exclude_ids
             from services.unit_source import main_source_maps
 
             dash = plan.get("dashboard")
+            exclude_ids = monthly_stats_exclude_ids(load_primary_frame(self.db, bale_user_id=str(user["bale_user_id"])))
             data, excel_path = build_monthly_summary(
                 source,
                 unit_maps=main_source_maps(self.db),
@@ -4920,6 +4922,7 @@ class BotApp:
                 end=end_ym,
                 group=plan.get("group"),
                 dashboard=dash,
+                exclude_ids=exclude_ids,
             )
             sections = summary_sections_for_pdf(data)
             pdf_title = f"خلاصه مصرفی ماهیانه — {range_label}"
@@ -4939,6 +4942,8 @@ class BotApp:
                 f"جمع کل مصرفی: {_fmtn(data.grand_kg)} کیلوگرم"
             )
             warn_lines = list(plan.get("warnings") or [])
+            if getattr(data, "excluded_note", ""):
+                warn_lines.append(data.excluded_note)
             if not dash or dash.get("empty"):
                 warn_lines.append("صفحهٔ «مصرف» ساخته نشد: برای این بخش/بازه فایل مصرف ماهیانهٔ دارای صفحهٔ «مصرف» ثبت نشده.")
             if warn_lines:

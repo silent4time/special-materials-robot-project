@@ -215,6 +215,10 @@ class MonthlySummaryData:
     month_sections: list[dict[str, Any]] = field(default_factory=list)
     # kg/count per slab|bloom|billet|unknown from aggregated item rows
     tundish_totals: dict[str, dict[str, float | int]] = field(default_factory=dict)
+    # v1.7.21: items with ماهیت کالا = «0» (outside the cost center) dropped from totals
+    excluded_note: str = ""
+    excluded_ids: list[str] = field(default_factory=list)
+    excluded_kg: float = 0.0
 
 
 def _map_cleaned_to_plant_columns(df: pd.DataFrame) -> pd.DataFrame:
@@ -819,6 +823,14 @@ def build_monthly_summary_workbook(data: MonthlySummaryData) -> Workbook:
         ws.row_dimensions[row_idx].height = height
         row_idx += 1
 
+    if getattr(data, "excluded_note", ""):
+        row_idx += 1
+        ws.merge_cells(start_row=row_idx, start_column=1, end_row=row_idx, end_column=9)
+        cell = ws.cell(row=row_idx, column=1, value=data.excluded_note)
+        cell.alignment = Alignment(horizontal="right", vertical="center", wrap_text=True, readingOrder=2)
+        cell.font = Font(name=EXCEL_FONT_NAME, size=10, color="1F4E78")
+        ws.row_dimensions[row_idx].height = 36
+
     return wb
 
 
@@ -1072,6 +1084,7 @@ def build_monthly_summary(
     unit_maps: tuple[dict, dict] | None = None,
     group: str | None = None,
     dashboard: dict[str, Any] | None = None,
+    exclude_ids: set[str] | list[str] | None = None,
 ) -> tuple[MonthlySummaryData, Path]:
     """Load → aggregate → optional month/year filter → write Excel.
 
@@ -1092,11 +1105,47 @@ def build_monthly_summary(
 
         detail = apply_units(detail, unit_maps, unit_col="واحد", id_col="کد کالا",
                              code_col="کد دسته بندی", name_col="شرح")
+    excluded_note = ""
+    excluded_ids: list[str] = []
+    excluded_kg = 0.0
+    if exclude_ids:
+        want = {str(i).strip().casefold() for i in exclude_ids if str(i).strip()}
+        if want and "کد کالا" in detail.columns:
+            def _cid(v: object) -> str:
+                t = str(v).strip()
+                if t.endswith(".0") and t[:-2].replace("-", "").isalnum():
+                    t = t[:-2]
+                return t.casefold()
+            keys = detail["کد کالا"].map(_cid)
+            mask = keys.isin(want)
+            if mask.any():
+                dropped = detail.loc[mask].copy()
+                qty = pd.to_numeric(dropped.get("مقدار"), errors="coerce").fillna(0)
+                coef = pd.to_numeric(dropped.get("ضریب"), errors="coerce").fillna(1) if "ضریب" in dropped.columns else 1
+                # signed? leave gross; aggregate will handle sign on the kept rows.
+                # For the note, use abs of qty*coef as an approximate kg dropped.
+                excluded_kg = float((qty * coef).abs().sum())
+                excluded_ids = sorted({str(v).strip() for v in dropped["کد کالا"] if str(v).strip()})
+                n = int(mask.sum())
+                excluded_note = (
+                    f"ℹ {n} ردیف با ماهیت کالا «0» (خارج از مرکز هزینه) از گروه‌ها و جمع کل "
+                    f"خلاصهٔ مصرف ماهیانه کنار گذاشته شد"
+                    + (f" (حدود {excluded_kg:,.0f} کیلوگرم در فایل خام).".replace(",", "٬") if excluded_kg else ".")
+                    + " مصرف همان قلم در پرسش موردی («چقدر مصرف شد») همچنان نمایش داده می‌شود."
+                )
+                detail = detail.loc[~mask].reset_index(drop=True)
+    if detail.empty:
+        raise ValueError("برای این بازه، پس از کنار گذاشتن اقلام خارج از مرکز هزینه، ردیفی نماند.")
     data = aggregate_monthly_detail(detail)
     if start is not None or end is not None:
         data = filter_summary_by_month_range(data, start=start, end=end)
     if data.items.empty:
         raise ValueError("پس از تجمیع، ردیفی برای خلاصه مصرفی باقی نماند.")
+    data.excluded_note = excluded_note
+    data.excluded_ids = excluded_ids
+    data.excluded_kg = excluded_kg
+    if excluded_note and dashboard is not None:
+        dashboard.setdefault("warnings", []).append(excluded_note)
 
     if excel_out is None:
         excel_out = REPORT_DIR / SUMMARY_FILE_NAME

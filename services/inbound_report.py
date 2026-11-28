@@ -128,6 +128,10 @@ def stock_frame_by_id(df: pd.DataFrame | None) -> pd.DataFrame:
         key = _norm_id(row.get("id"))
         if not key or key.lower() == "nan":
             continue
+        from excel.id_parse import is_usable_material_id
+        if not is_usable_material_id(row.get("id")):
+            # v1.7.21: placeholder ids are not a warehouse key (several items may share them)
+            continue
         qty = _qty(row.get("quantity"))
         rec = out.get(key)
         if rec is None:

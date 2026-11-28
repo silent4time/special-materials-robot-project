@@ -326,10 +326,13 @@ def generate_monthly_summary_files(
 
         title = f"خلاصه مصرفی ماهیانه — {msec.SECTION_FA.get(choice, '')}"
         excel_path = unique_dir(REPORT_DIR, "web_monthly_summary") / f"{fa_stem(title)}.xlsx"
+        from services.main_source import load_primary_frame, monthly_stats_exclude_ids
+
         dash = plan.get("dashboard")
+        exclude_ids = monthly_stats_exclude_ids(load_primary_frame(db, bale_user_id=user["bale_user_id"]))
         data, excel_path = build_monthly_summary(
             plan["sources"], excel_out=excel_path, unit_maps=main_source_maps(db),
-            group=plan.get("group"), dashboard=dash,
+            group=plan.get("group"), dashboard=dash, exclude_ids=exclude_ids,
         )
         sections = summary_sections_for_pdf(data)
         path = Path(excel_path).with_suffix(".pdf")
