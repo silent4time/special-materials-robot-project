@@ -42,6 +42,7 @@ I_HELP = "help"
 I_UNKNOWN = "unknown"
 # v1.7.2: «برای ده تن تولید شمش بیلت چقدر مواد لازم است» — rules only (never an LLM label)
 I_TARGET_TONNAGE = "target_tonnage"
+I_PRODUCTION = "production"  # v1.7.22: «تولید مهر چقدر بود؟» (from the monthly files)
 
 INTENTS = (
     I_STOCK, I_CRITICAL, I_N_TUNDISH, I_COVERAGE, I_CONSUMPTION, I_LAST_UPLOAD,
@@ -59,6 +60,7 @@ INTENT_LABEL_FA = {
     I_TUNDISH_STATS: "آمار توالی تاندیش / ریخته‌گری",
     I_OPEN_REPORT: "باز کردن گزارش / منو",
     I_TARGET_TONNAGE: "مواد لازم برای تناژ تولید",
+    I_PRODUCTION: "آمار تولید ماهانه",
     I_HELP: "راهنما",
     I_UNKNOWN: "نامشخص",
 }
@@ -74,6 +76,7 @@ INTENT_FEATURES: dict[str, tuple[str, ...] | None] = {
     I_LAST_UPLOAD: (perm.FILE_INPUTS, perm.MAIN_SOURCE_EDIT) + tuple(perm.REPORT_FEATURES),
     I_PENDING: None,  # services.main_source_approvals.is_approver (مالک/مدیر)
     I_TUNDISH_STATS: (perm.MAIN_GOAL, perm.REPORT_CRITICAL),
+    I_PRODUCTION: (perm.MAIN_GOAL, perm.REPORT_CRITICAL),
     I_TARGET_TONNAGE: (perm.MAIN_GOAL,),  # same as «🎯 هدف اصلی → سناریو ۱ تناژ هدف»
     I_OPEN_REPORT: None,  # checked per button via keyboards.BUTTON_FEATURE
     I_HELP: None,
@@ -422,6 +425,18 @@ def rule_route(text: str, *, known_codes: set[str] | None = None) -> Intent | No
     tt = tq.parse(text)
     if tt is not None:
         return Intent(I_TARGET_TONNAGE, {"targets": dict(tt.targets), "tons": tt.tons, "product": tt.section})
+
+    # آمار تولید ماهانه (تناژ هر بخش / تعداد ذوب) — از فایل‌های مصرف ماهیانهٔ بخش‌ها
+    from services import production_answer as pa
+
+    pq = pa.parse(text)
+    if pq is not None:
+        ps = dict(slots)
+        if pq.section:
+            ps["section"] = pq.section
+        if pq.months:
+            ps["months"] = list(pq.months)
+        return Intent(I_PRODUCTION, ps)
 
     # درخواست‌های در انتظار تأیید
     if (re.search(r"تایید|تصویب", t) and re.search(r"درخواست|انتظار|منتظر|مونده|مانده|نشده|معطل", t)) \
@@ -1208,6 +1223,15 @@ def exec_target_tonnage(ctx: _Ctx, it: Intent) -> Answer:
     }, table=res.table)
 
 
+def exec_production(ctx: _Ctx, it: Intent) -> Answer:
+    from services import production_answer as pa
+
+    q = pa.ProductionQuestion(months=[tuple(x) for x in it.slots.get("months") or []],
+                              section=it.slots.get("section"))
+    text, ok, facts = pa.answer(ctx.db, q)
+    return Answer(text, it, ok=ok, facts=facts)
+
+
 def exec_consumption(ctx: _Ctx, it: Intent) -> Answer:
     from bot.jalali import format_date, jalali_today
     from services import period_consumption as pc
@@ -1440,6 +1464,7 @@ def help_text_fa(user: dict | None) -> str:
         (I_LAST_UPLOAD, "«آخرین بار موجودی کی آپلود شد؟»"),
         (I_PENDING, "«درخواست‌های در انتظار تأیید»"),
         (I_TUNDISH_STATS, "«شهریور چند تا تاندیش اسلب زدیم؟»"),
+        (I_PRODUCTION, "«تولید شهریور چقدر بود؟» / «تناژ تولید بیلت مهر»"),
         (I_OPEN_REPORT, "«گزارش مازاد را بفرست»"),
     ]
     lines = ["🤖 دستیار هوشمند — با متن یا پیام صوتی بپرسید. پاسخ‌ها مستقیم از دادهٔ ربات است:"]
@@ -1461,6 +1486,7 @@ EXECUTORS: dict[str, Callable[[_Ctx, Intent], Answer]] = {
     I_TUNDISH_STATS: exec_tundish_stats,
     I_OPEN_REPORT: exec_open_report,
     I_TARGET_TONNAGE: lambda ctx, it: exec_target_tonnage(ctx, it),
+    I_PRODUCTION: exec_production,
 }
 
 SETTING_REPHRASE = "assistant_rephrase"
@@ -1469,7 +1495,8 @@ _UNDERSTOOD_FA = {
     I_STOCK: "موجودی", I_COVERAGE: "حد تحمل", I_CONSUMPTION: "مصرف", I_CRITICAL: "اقلام بحرانی",
     I_N_TUNDISH: "نیاز مواد", I_LAST_UPLOAD: "آخرین بارگذاری موجودی", I_PENDING: "درخواست‌های در انتظار تأیید",
     I_TUNDISH_STATS: "آمار تاندیش", I_OPEN_REPORT: "باز کردن گزارش",
-    I_TARGET_TONNAGE: "مواد لازم برای تناژ تولید", I_HELP: "راهنما", I_UNKNOWN: "نامشخص",
+    I_TARGET_TONNAGE: "مواد لازم برای تناژ تولید", I_PRODUCTION: "آمار تولید",
+    I_HELP: "راهنما", I_UNKNOWN: "نامشخص",
 }
 
 

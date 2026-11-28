@@ -1,4 +1,4 @@
-"""Bale UX: ⚙️ تنظیمات ربات → 🔔 یادآور گزارش‌های الزامی (owner / manager).
+"""Bale UX: ⚙️ تنظیمات ربات → 🔔 هشدار ماهانهٔ آپلود فایل‌ها (owner / manager).
 
 Settings + status + send logic live in ``services.mandatory_reminders`` (shared
 with web ``/settings/reminders``).
@@ -126,8 +126,9 @@ class ReminderSettingsFlow:
         self._reply(
             message,
             rem.status_text(self.db)
-            + "\n\nیادآور برای ۴ ورودی ماهانهٔ «هدف اصلی» (آمار تولید + مصرف تاندیش سه بخش) است و در صورت نبودِ ماه‌های الزامی "
-            "به دریافت‌کنندگان در بله پیام می‌دهد.",
+            + "\n\nاول هر ماه جلالی برای ماه قبل، فایل‌های مصرف ماهیانهٔ بیلت/بلوم/اسلب و گزارش جامع تاندیش در سکوئنس "
+            "را به همهٔ کاربران دارای دسترسی «📤 ورود فایل‌ها» یادآوری می‌کند و تا کامل شدن همه، هر ۲۴ ساعت "
+            "فقط فایل‌های باقی‌مانده را دوباره می‌فرستد.",
             self._menu(),
         )
 
@@ -140,10 +141,10 @@ class ReminderSettingsFlow:
         cfg = rem.save_config(self.db, cfg, updated_by=user["bale_user_id"])
         log_activity(self.db, user, "settings_reminders")
         recips = rem.resolve_recipients(self.db, cfg)
-        warn = "" if recips or not enabled else "\n⚠ هیچ دریافت‌کننده‌ای انتخاب نشده است."
+        warn = "" if recips or not enabled else "\n⚠ هیچ کاربری با دسترسی ورود فایل‌ها وجود ندارد."
         self._reply(
             message,
-            ("✅ یادآور فعال شد." if enabled else "⏸ یادآور غیرفعال شد.") + warn,
+            ("✅ هشدار ماهانه فعال شد." if enabled else "⏸ هشدار ماهانه غیرفعال شد.") + warn,
             kb.reminder_settings_menu(cfg["enabled"]),
         )
 
@@ -155,7 +156,7 @@ class ReminderSettingsFlow:
         cfg = rem.load_config(self.db)
         self._reply(
             message,
-            "👥 نقش‌های دریافت‌کنندهٔ یادآور — روی هر نقش بزنید تا روشن/خاموش شود (✅ = دریافت می‌کند):",
+            "👥 نقش‌های اضافهٔ دریافت‌کنندهٔ هشدار (کاربران دارای دسترسی ورود فایل‌ها همیشه دریافت می‌کنند) — روی هر نقش بزنید تا روشن/خاموش شود:",
             kb.reminder_roles_menu(cfg["roles"]),
         )
 
@@ -180,7 +181,7 @@ class ReminderSettingsFlow:
         cfg = rem.load_config(self.db)
         ids = set(cfg["user_ids"])
         users = self.db.list_users(active_only=True)
-        lines = ["👤 کاربران خاص دریافت‌کننده (جدا از نقش‌ها):"]
+        lines = ["👤 کاربران اضافهٔ دریافت‌کننده (جدا از دارندگان دسترسی ورود فایل‌ها):"]
         for i, u in enumerate(users, 1):
             mark = "✅" if str(u["bale_user_id"]) in ids else "⬜"
             lines.append(
@@ -239,19 +240,19 @@ class ReminderSettingsFlow:
             return
         self.pending[str(user["bale_user_id"])] = {"mode": "schedule"}
         cfg = rem.load_config(self.db)
-        order = ["due_day", "lead_days", "repeat_days", "hour", "window_months"]
-        lines = ["📅 زمان‌بندی یادآور — مقادیر فعلی:"]
+        order = ["hour", "hour_end", "repeat_hours", "window_months"]
+        lines = ["📅 زمان‌بندی هشدار — مقادیر فعلی:"]
         for i, k in enumerate(order, 1):
             lo, hi = rem.LIMITS[k]
             lines.append(f"{i}) {rem.FIELD_LABELS_FA[k]}: {cfg[k]} (بازه {lo}–{hi})")
         cur = " ".join(str(cfg[k]) for k in order)
         lines += [
             "",
-            "پنج عدد را به همین ترتیب با فاصله بفرستید. مثال (مقادیر فعلی):",
+            "چهار عدد را به همین ترتیب با فاصله بفرستید. مثال (مقادیر فعلی):",
             cur,
             "",
-            "یعنی: فایل‌های هر ماه تا روز «۱» ماه بعد مهلت دارند؛ «۲» روز قبل از مهلت یادآوری می‌شود؛ "
-            "بعد از مهلت هر «۳» روز تکرار؛ ارسال از ساعت «۴»؛ «۵» ماه اخیر باید کامل باشند.",
+            "یعنی: اولین هشدار اول ماه جلالی از ساعت «۱» (تهران)؛ ارسال خودکار تا ساعت «۲»؛ تا کامل شدن فایل‌ها هر «۳» ساعت تکرار؛ "
+            "«۴» ماه اخیر پیگیری می‌شود (۱ = فقط ماه قبل).",
         ]
         self._reply(message, "\n".join(lines), kb.reminder_back_menu())
 
@@ -261,9 +262,9 @@ class ReminderSettingsFlow:
             self.clear(self.app._uid(message))
             return True
         nums = re.findall(r"\d+", text.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")))
-        order = ["due_day", "lead_days", "repeat_days", "hour", "window_months"]
-        if not 1 <= len(nums) <= 5:
-            self._reply(message, "حداکثر پنج عدد با فاصله بفرستید (مثل «5 2 3 9 3»).", kb.reminder_back_menu())
+        order = ["hour", "hour_end", "repeat_hours", "window_months"]
+        if not 1 <= len(nums) <= 4:
+            self._reply(message, "حداکثر چهار عدد با فاصله بفرستید (مثل «9 21 24 1»).", kb.reminder_back_menu())
             return True
         clean, errors = rem.validate_numbers(dict(zip(order, nums)))
         if errors:
@@ -284,13 +285,13 @@ class ReminderSettingsFlow:
         cfg = rem.load_config(self.db)
         recips = rem.resolve_recipients(self.db, cfg)
         if not recips:
-            self._reply(message, "هیچ دریافت‌کننده‌ای تنظیم نشده است (نقش‌ها یا کاربران را انتخاب کنید).", self._menu())
+            self._reply(message, "هیچ کاربری با دسترسی «ورود فایل‌ها» (یا گیرندهٔ اضافه) وجود ندارد.", self._menu())
             return
         res = rem.send_reminder(self.app.client, self.db, forced=True, reason="manual", cfg=cfg)
         log_activity(self.db, user, "reminder_send_now")
         fail = f"، ناموفق: {len(res.failed)} ({'، '.join(res.failed)})" if res.failed else ""
         self._reply(
             message,
-            f"📨 یادآور برای {res.sent} نفر از {res.recipients} ارسال شد{fail}.\n\nمتن ارسالی:\n{res.text}",
+            f"📨 هشدار برای {res.sent} نفر از {res.recipients} ارسال شد{fail}.\n\nمتن ارسالی:\n{res.text}",
             self._menu(),
         )

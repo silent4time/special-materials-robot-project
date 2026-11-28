@@ -4,7 +4,7 @@
 <div class="card">
   <h1>🎯 {{ title_fa }}</h1>
   <p class="muted">{{ subtitle_fa }} — {{ ccm_note }}</p>
-  <p class="muted">الف) ثبت ورودی ماه (📝 آمار تولید متنی / اکسل مصرف یا سکوئنس تاندیش؛ پس از هر ورودی بخش‌های باقی‌ماندهٔ همان ماه نمایش داده می‌شود) ← ب) درخواست گزارش از سابقه با بازه ۳/۶/۱۲ ماهه یا سفارشی. سناریوها همچنان فعال‌اند.</p>
+  <p class="muted">الف) ثبت ورودی ماه (فایل مصرف ماهیانهٔ بیلت/بلوم/اسلب + اکسل سکوئنس تاندیش؛ پس از هر ورودی بخش‌های باقی‌ماندهٔ همان ماه نمایش داده می‌شود) ← ب) درخواست گزارش از سابقه با بازه ۳/۶/۱۲ ماهه یا سفارشی. سناریوها همچنان فعال‌اند.</p>
   {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
   {% if error %}<div class="alert err" style="white-space:pre-wrap">{{ error }}</div>{% endif %}
   {% if summary %}<pre class="muted">{{ summary }}</pre>{% endif %}
@@ -71,9 +71,8 @@
 
 <div class="card">
   <h2>📥 الف) ثبت ورودی</h2>
-  <h3>📝 آمار تولید (ورود متنی)</h3>
-  <p class="muted">وزن محصول ccm1 تا ccm5 به کیلوگرم و تعداد کل ذوب‌های هر ماه — ثبت، ویرایش و حذف ماه‌ها.</p>
-  <div class="report-actions"><a class="btn" href="/reports/main-goal/production-stats">📝 آمار تولید</a></div>
+  <h3>ℹ️ آمار تولید</h3>
+  <p class="muted">ورود دستی «آمار تولید» حذف شد: تناژ تولید هر بخش و تعداد ذوب‌ها از ردیف‌های PRODUCT و NO. HEAT فایل مصرف ماهیانهٔ همان بخش (بیلت 4-13، بلوم 4-12، اسلب 4-11) خوانده می‌شود؛ آمار ثبت‌شدهٔ ماه‌های قبل همچنان نگه‌داری می‌شود.</p>
   <h3>📤 گزارش جامع تاندیش در سکوئنس</h3>
   <p class="muted">یک فایل Excel (خروجی صفحهٔ otsteel.ksc.ir/ccssequence) برای هر سه بخش؛ بخش از ستون «ماشین» و ماه از تاریخ شروع ریخته‌گری تشخیص داده می‌شود و هر ماه/بخش جداگانه جایگزین می‌شود.</p>
   <form method="post" action="/reports/main-goal/inputs/sequence" enctype="multipart/form-data" class="form-grid">

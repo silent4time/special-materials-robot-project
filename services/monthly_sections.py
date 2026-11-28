@@ -537,6 +537,34 @@ def has_any(db: Any) -> bool:
         return bool(conn.execute("SELECT 1 FROM monthly_section_files LIMIT 1").fetchone())
 
 
+def has_month(db: Any, section: str, year: int, month: int) -> bool:
+    """True when the section's monthly file already covers (year, month) — v1.7.22 alarm."""
+    return (int(year), int(month)) in metrics(db, section)
+
+
+# v1.7.22: the plant's «Total (4-14)» export (or any file that mixes sections) is no longer an
+# upload option: «مجموع بخش‌ها» is computed from the three section files. Already stored Total
+# data stays viewable (``dashboard`` falls back to it for months without section files).
+REJECT_TOTAL_FA = (
+    "⛔ این فایل «مجموع» (Total — صفحهٔ 4-14) یا ترکیبیِ چند بخش است و پذیرفته نشد؛ چیزی ذخیره نشد.\n"
+    "از این پس فقط فایل جداگانهٔ هر بخش را بفرستید: بیلت (4-13)، بلوم (4-12) و اسلب (4-11) — "
+    "«مجموع بخش‌ها» را ربات از روی همین سه فایل حساب می‌کند.\n"
+    "راهنما: در «Refractory Monthly Reports» ستون TUNDISH را یک‌بار روی Billet، یک‌بار Bloom و یک‌بار Slab بگذارید."
+)
+
+
+def reject_reason_fa(path: Path | str) -> str | None:
+    """Persian message when ``path`` is a Total (4-14) / mixed-section monthly file, else None."""
+    try:
+        det = detect_section(path)
+    except Exception:  # noqa: BLE001
+        return None
+    if det.get("section") == TOTAL:
+        extra = f"\n({det['warning']})" if det.get("warning") else ""
+        return REJECT_TOTAL_FA + extra
+    return None
+
+
 # ------------------------------------------------------------------ math
 def recompute(q: dict[str, Any]) -> dict[str, Any]:
     """Ratios from quantities (the plant formulas, verified on the 4-14 sample)."""
@@ -712,8 +740,28 @@ def section_tons(db: Any) -> dict[tuple[int, int], dict[str, float]]:
     return out
 
 
-def overlay_production_row(row: dict | None, tons: dict[str, float] | None) -> dict | None:
-    """Production row with per-section tonnage from the monthly files (precedence)."""
+def section_heats(db: Any) -> dict[tuple[int, int], dict[str, float]]:
+    """{(year, month): {section: NO. HEAT}} from the per-section files (melts per section)."""
+    out: dict[tuple[int, int], dict[str, float]] = {}
+    try:
+        for s in SECTIONS:
+            for ym, m in metrics(db, s).items():
+                v = _num(m.get("heat"))
+                if v is not None:
+                    out.setdefault(ym, {})[s] = float(v)
+    except Exception:  # noqa: BLE001
+        logger.exception("section heats read failed")
+    return out
+
+
+def overlay_production_row(row: dict | None, tons: dict[str, float] | None,
+                           heats: dict[str, float] | None = None) -> dict | None:
+    """Production row with per-section tonnage from the monthly files (precedence).
+
+    v1.7.22: with all three sections present the month's melt count (``melt_count`` and the
+    per-section ``*_melt_count``) is the Σ of «NO. HEAT» of the three files (this replaces the
+    «تعداد کل ذوب‌ها» that used to be typed into «📝 آمار تولید»).
+    """
     if not tons:
         return row
     out = dict(row or {})
@@ -725,10 +773,18 @@ def overlay_production_row(row: dict | None, tons: dict[str, float] | None) -> d
     out["total_tons"] = sum(float(out.get(f"{s}_tons") or 0) for s in SECTIONS)
     out["tonnage_source"] = "monthly_sections"
     out["tonnage_sections"] = used
+    if heats:
+        for s in SECTIONS:
+            if s in heats:
+                out[f"{s}_melt_count"] = float(heats[s])
+        if all(s in heats for s in SECTIONS):
+            out["melt_count"] = float(sum(heats[s] for s in SECTIONS))
+            out["melts_source"] = "monthly_sections"
     return out
 
 
-def synthesized_production_row(year: int, month: int, tons: dict[str, float]) -> dict | None:
+def synthesized_production_row(year: int, month: int, tons: dict[str, float],
+                               heats: dict[str, float] | None = None) -> dict | None:
     """A production row for a month that has all three section files but no «📝 آمار تولید»."""
     if any(s not in tons for s in SECTIONS):
         return None
@@ -746,9 +802,15 @@ def synthesized_production_row(year: int, month: int, tons: dict[str, float]) ->
             ["تناژ بخش‌ها از PRODUCT فایل‌های مصرف ماهیانه (4-11/4-12/4-13)"], ensure_ascii=False),
         "missing_json": "[]",
     }
-    return overlay_production_row(row, tons)
+    return overlay_production_row(row, tons, heats)
 
 
+PRODUCTION_REMOVED_FA = (
+    "ℹ️ ورود دستی «📝 آمار تولید» حذف شد.\n"
+    "تناژ تولید هر بخش و تعداد ذوب‌ها اکنون از فایل مصرف ماهیانهٔ همان بخش خوانده می‌شود "
+    "(ردیف PRODUCT و NO. HEAT). فایل ماهانهٔ بیلت (4-13)، بلوم (4-12) و اسلب (4-11) را از "
+    "«📤 ورود فایل‌ها ← 📥 مصرف ماهیانه» بفرستید. آمار ثبت‌شدهٔ ماه‌های قبل همچنان نگه‌داری و خوانده می‌شود."
+)
 TONNAGE_NOTE_FA = "تناژ از فایل‌های مصرف ماهیانهٔ بخش‌ها (PRODUCT)"
 
 

@@ -3,7 +3,7 @@
 {% block content %}
 <div class="card">
   <h1>📤 ورود فایل‌ها</h1>
-  <p class="muted">همان ۴ ورودی ربات با همان پردازش و همان مجوز («ورود فایل‌ها»).</p>
+  <p class="muted">همان ۳ ورودی ربات با همان پردازش و همان مجوز («ورود فایل‌ها»).</p>
   {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
   {% if error %}<div class="alert err" style="white-space:pre-wrap">{{ error }}</div>{% endif %}
   {% if summary %}<pre class="muted" style="white-space:pre-wrap">{{ summary }}</pre>{% endif %}
@@ -26,9 +26,8 @@
   {{ file_guide("monthly_consumption")|safe }}
 </div>
 <div class="card" id="production">
-  <h2>📝 آمار تولید</h2>
-  <p class="muted">ورود متنی وزن محصول ccm1 تا ccm5 (کیلوگرم) و تعداد کل ذوب‌های هر ماه؛ ورود با عکس حذف شده است.</p>
-  <a class="btn" href="/reports/main-goal/production-stats">📝 آمار تولید</a>
+  <h2>ℹ️ آمار تولید</h2>
+  <p class="muted">ورود دستی «آمار تولید» حذف شد؛ تناژ تولید و تعداد ذوب هر بخش از ردیف‌های PRODUCT و NO. HEAT فایل «مصرف ماهیانه» همان بخش (بیلت/بلوم/اسلب) خوانده می‌شود.</p>
 </div>
 <div class="card" id="sequence">
   <h2>📤 گزارش جامع تاندیش در سکوئنس</h2>

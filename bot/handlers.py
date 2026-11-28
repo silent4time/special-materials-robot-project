@@ -2569,9 +2569,12 @@ class BotApp:
         """«📤 گزارش جامع تاندیش در سکوئنس» از منوی «📤 ورود فایل‌ها» (مجوز FILE_INPUTS)."""
         self.main_goal_report.start_sequence_xlsx(message, via_files=True)
 
-    def on_production_photos_upload(self, message: dict) -> None:
-        """«📝 آمار تولید» (ورود متنی) از منوی «📤 ورود فایل‌ها»."""
-        self.main_goal_report.start_production_stats(message, via_files=True)
+    def on_production_stats_removed(self, message: dict) -> None:
+        """v1.7.22: an old cached «📝 آمار تولید» button — explain where production comes from now."""
+        from services import monthly_sections as msec
+
+        user = self._user_or_deny(message)
+        self._reply(message, msec.PRODUCTION_REMOVED_FA, kb.main_menu(user) if user else None)
 
     def on_upload_menu(self, message: dict) -> None:
         user = self._user_or_deny(message)
@@ -8008,6 +8011,9 @@ class BotApp:
         # «🎯 سناریو ۱ — تناژ هدف» (works with the assistant on or off)
         if user and self.on_target_tonnage_question(message, user, raw_text):
             return
+        # v1.7.22: «تولید شهریور چقدر بود؟» — answered from the monthly files (assistant on or off)
+        if user and self.on_production_question(message, user, raw_text):
+            return
         # free text that matched no menu/flow → 🤖 دستیار (only when the owner enabled it)
         if user and user.get("role") != "contractor_rep" and self._assistant_on() and raw_text.strip():
             self._assistant_answer(message, user, raw_text.strip())
@@ -8036,6 +8042,20 @@ class BotApp:
             return True
         self._tt_pending.pop(uid, None)
         return self._tt_run(message, user, q.targets, question=text)
+
+    def on_production_question(self, message: dict, user: dict, text: str) -> bool:
+        """Free text «تولید مهر ۱۴۰۵ چقدر بود؟» → tons per section + melts (False = not one)."""
+        from services import production_answer as pa
+
+        q = pa.parse(text)
+        if q is None:
+            return False
+        if not perm.can_any(user, (perm.MAIN_GOAL, perm.REPORT_CRITICAL)):
+            return False
+        ans, _ok, _facts = pa.answer(self.db, q)
+        log_activity(self.db, user, "report_production_question", question=str(text)[:200])
+        self._reply(message, ans, kb.main_menu(user))
+        return True
 
     def _tt_ask(self, message: dict, uid: str, q) -> None:
         from services import target_tonnage_question as tq
@@ -8208,7 +8228,7 @@ class BotApp:
             kb.BTN_WAREHOUSE_STOCK: lambda m: self.on_pick_file_type(m, "product_inventory", return_menu="upload"),
             kb.BTN_MONTHLY: lambda m: self.on_pick_file_type(m, "monthly_consumption", return_menu="upload"),
             kb.BTN_SEQUENCE_REPORT: self.on_sequence_report_upload,
-            kb.BTN_PRODUCTION_PHOTOS: self.on_production_photos_upload,
+            kb.BTN_PRODUCTION_STATS: self.on_production_stats_removed,
             # موجودی روزانه سایت
             kb.BTN_SITE_STOCK: self.on_site_stock_menu,
             kb.BTN_SITE_SKIP: self.on_site_stock_skip,

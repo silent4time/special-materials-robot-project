@@ -5,7 +5,7 @@ Menu: منوی اصلی → 📊 گزارش‌ها → پیش بینی مواد 
 Roles: owner / manager / responsible_officer (حذف ماه: owner / manager)
 
 Flow:
-  1) 📥 ثبت ورودی ماه — 📝 آمار تولید (ورود متنی)، اکسل مصرف تاندیش هر بخش، یا
+  1) 📥 ثبت ورودی ماه — اکسل مصرف تاندیش هر بخش، یا
      📦 آپلود گروهی — هر فایل جداگانه (نوع + ماه خودکار) ذخیره و باقی‌ماندهٔ ماه اعلام می‌شود
   2) 🗂 ماه‌های ذخیره‌شده (فقط در منوی هدف اصلی؛ حذف برای مالک/مدیر)
   3) 🎯 سناریو ۱: تناژ هدف (بازه + بخش) → تاندیش و مواد لازم → PDF + اکسل
@@ -32,7 +32,6 @@ from config import REPORT_DIR, UPLOAD_DIR, ensure_dirs
 from services import main_goal_history as mgh
 from services import main_goal_persist as mgp
 from services import main_goal_report as mg
-from bot.production_stats_flow import PS_BUTTONS, ProductionStatsMixin
 
 if TYPE_CHECKING:  # pragma: no cover
     from bot.handlers import BotApp
@@ -40,7 +39,7 @@ if TYPE_CHECKING:  # pragma: no cover
 logger = logging.getLogger(__name__)
 
 PHOTO_REMOVED_FA = (
-    "ورود آمار تولید با عکس حذف شده است؛ از دکمهٔ «📝 آمار تولید» مقادیر را متنی وارد کنید."
+    "ورود آمار تولید با عکس حذف شده است؛ تناژ تولید از فایل‌های مصرف ماهیانهٔ بخش‌ها (ردیف PRODUCT) خوانده می‌شود."
 )
 
 _MENU_BTNS = {
@@ -52,7 +51,6 @@ _MENU_BTNS = {
     kb.BTN_MG_SCN_FORECAST,
     kb.BTN_MG_RECENT,
     kb.BTN_MG_INPUTS,
-    kb.BTN_MG_INPUT_PROD,
     kb.BTN_MG_INPUT_PROD_XLSX,
     kb.BTN_MG_INPUT_BILLET,
     kb.BTN_MG_INPUT_BLOOM,
@@ -76,7 +74,6 @@ _STEP_BTNS = {
     kb.BTN_MG_RANGE_12,
     kb.BTN_MG_RANGE_CUSTOM,
     kb.BTN_MG_CONFIRM_PARTIAL,
-    *PS_BUTTONS,
 }
 _RANGE_BTNS = {
     kb.BTN_MG_RANGE_3: 3,
@@ -102,7 +99,7 @@ def _global_buttons() -> set[str]:
     return vals
 
 
-class MainGoalReportFlow(ProductionStatsMixin):
+class MainGoalReportFlow:
     def __init__(self, app: "BotApp") -> None:
         self.app = app
         self.pending: dict[str, dict[str, Any]] = {}
@@ -183,9 +180,7 @@ class MainGoalReportFlow(ProductionStatsMixin):
             self.open_inputs(message)
             return True
         if text == kb.BTN_PRODUCTION_STATS:
-            nav = (getattr(self.app, "_nav", {}) or {}).get(uid) or {}
-            here = nav.get("origin") if nav.get("key") == "flow" else nav.get("key")
-            self.start_production_stats(message, via_files=(here == "files"))
+            self.app.on_production_stats_removed(message)
             return True
         if text == kb.BTN_MG_INPUT_PROD_XLSX:
             self.start_prod_xlsx(message)
@@ -212,8 +207,6 @@ class MainGoalReportFlow(ProductionStatsMixin):
             return False
 
         mode = p.get("await")
-        if str(mode or "").startswith("ps_"):
-            return self.handle_ps_text(message, p, text)
         if mode == "bulk":
             if text in (kb.BTN_MG_BULK_DONE, kb.BTN_MG_BULK_STOP):
                 return self._bulk_done(message, p, stopped=text == kb.BTN_MG_BULK_STOP)
@@ -325,7 +318,7 @@ class MainGoalReportFlow(ProductionStatsMixin):
         self._reply(
             message,
             f"🎯 {mg.TITLE_FA}\n{mg.SUBTITLE_FA}\n\n"
-            f"• «{kb.BTN_MG_INPUTS}»: «{kb.BTN_PRODUCTION_STATS}» (ورود متنی)، اکسل مصرف تاندیش هر بخش یا «{kb.BTN_MG_BULK}».\n"
+            f"• «{kb.BTN_MG_INPUTS}»: فایل‌های مصرف ماهیانهٔ بیلت/بلوم/اسلب (تناژ تولید از ردیف PRODUCT همین فایل‌ها)، لاگ سکوئنس تاندیش یا «{kb.BTN_MG_BULK}».\n"
             f"• «{kb.BTN_MG_REPORT_REQ}»: بازه ۳/۶/۱۲ ماهه یا بازهٔ سفارشی از سابقه.\n"
             "• سناریو ۱ (تناژ هدف) و سناریو ۲ (پیش‌بینی ماه‌های آینده).\n\n"
             f"{hist}",
@@ -432,7 +425,7 @@ class MainGoalReportFlow(ProductionStatsMixin):
             message,
             "📦 آپلود گروهی\n"
             "فایل‌های پذیرفته‌شده (به هر ترتیب، هر تعداد ماه):\n"
-            "• اکسل آمار تولید (.xlsx) — آمار تولید ماهانه را می‌توانید متنی از «📝 آمار تولید» وارد کنید\n"
+            "• اکسل آمار تولید (.xlsx) — قدیمی؛ تناژ تولید معمولاً از فایل‌های مصرف ماهیانهٔ بخش‌ها می‌آید\n"
             "• اکسل مصرف تاندیش بیلت / بلوم / اسلب (.xlsx)\n"
             "• اکسل لاگ سکوئنس تاندیش (.xlsx)\n"
             "نوع فایل و ماه به‌طور خودکار تشخیص داده می‌شود (از نام فایل، نام شیت یا سربرگ؛ "
@@ -775,7 +768,7 @@ class MainGoalReportFlow(ProductionStatsMixin):
         lines = [
             f"{kb.BTN_MG_INPUTS}",
             f"آپلود ورودی‌ها از «{kb.BTN_UPLOAD_MENU}»: موجودی انبار، مصرف ماهیانه، "
-            "«گزارش جامع تاندیش در سکوئنس»؛ آمار تولید متنی از «📝 آمار تولید».",
+            "«گزارش جامع تاندیش در سکوئنس»؛ تناژ تولید از فایل‌های مصرف ماهیانهٔ بخش‌ها (PRODUCT).",
             f"چند فایل/چند ماه با هم: «{kb.BTN_MG_BULK}» | راهنما: «{kb.BTN_FILE_GUIDE}»",
             "",
         ]
@@ -855,7 +848,7 @@ class MainGoalReportFlow(ProductionStatsMixin):
         )
 
     def handle_photo(self, message: dict) -> bool:
-        """Photo/OCR input was removed: production stats are text-only (📝 آمار تولید)."""
+        """Photo/OCR input was removed: production comes from the per-section monthly files."""
         uid = self.app._uid(message)
         p = self.pending.get(uid)
         if not p:

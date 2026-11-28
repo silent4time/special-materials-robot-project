@@ -181,68 +181,19 @@ def test_service(tmp: Path) -> None:
 
 
 def test_reminders(tmp: Path) -> None:
-    import jdatetime
-
+    """v1.7.22: the schedule/state machine of the monthly upload alarm has its own smoke
+    (smoke_v1722_alarm.py); here only the defaults + a quiet no-op tick."""
     from db.models import Database
     from services import mandatory_reminders as rem
 
     db = Database(tmp / "rem.db")
     db.upsert_user("10", role="owner", display_name="مالک")
-    db.upsert_user("11", role="manager", display_name="مدیر")
-    db.upsert_user("12", role="technician", display_name="تکنسین")
     cfg = rem.load_config(db)
-    assert cfg["enabled"] is False  # default off
+    assert cfg["enabled"] is True and cfg["repeat_hours"] == 24 and cfg["window_months"] == 1
     client = FakeClient()
-    now = datetime(2026, 10, 5, 10, 0)  # = 1405/07/13
-    assert rem.tick(client, db, now=now) is None and not client.sent
-    cfg.update(enabled=True, roles=["owner"], user_ids=["12"], due_day=20, lead_days=2, hour=9)
-    rem.save_config(db, cfg)
-    today = jdatetime.date(1405, 7, 13)
-    st = rem.compute_status(db, rem.load_config(db), today=today)
-    assert [(y, m) for y, m, _ in st.required] == [(1405, 4), (1405, 5), (1405, 6)]
-    # older months missing → overdue immediately
-    assert st.phase == "overdue", st.phase
-    res = rem.tick(client, db, now=now)
-    assert res and res.sent == 2 and {c for c, *_ in client.sent} == {"10", "12"}
-    assert "تیر 1405" in client.sent[0][1]
-    # same day → no repeat
-    assert rem.tick(client, db, now=now) is None
-    # mark tir+mordad present (normalized production + tundish rows — the same source
-    # as the main-goal status table) → only shahrivar missing → upcoming
-    for mo in (4, 5):
-        k = f"m:1405-{mo:02d}"
-        base = dict(period_key=k, period_label=k, year=1405, month=mo, sort_key=k[2:], bale_user_id="1",
-                    created_at_tehran="x", jalali_date="x", source="smoke")
-        db.upsert_main_goal_production(**base, slab_tons=100, bloom_tons=0 if mo == 5 else 10,
-                                       billet_tons=50, total_tons=150 if mo == 5 else 160, report_tab="casting",
-                                       source_type="manual")
-        for sec in (("slab", "billet") if mo == 5 else ("slab", "bloom", "billet")):
-            db.upsert_main_goal_consumption(**base, section=sec, tundish_count=5)
-    # mordad: bloom cast 0 t → no bloom file needed; legacy main_goal_months not consulted
-    assert [r["complete"] for r in __import__("services.main_goal_persist", fromlist=["x"]).month_completeness(db)] == [True, True]
-    st = rem.compute_status(db, rem.load_config(db), today=today)
-    assert st.phase == "upcoming", st.phase
-    st = rem.compute_status(db, rem.load_config(db), today=jdatetime.date(1405, 7, 18))
-    assert st.phase == "due_soon", st.phase
-    n0 = len(client.sent)
-    res = rem.tick(client, db, now=datetime(2026, 10, 10, 9, 30))  # 1405/07/18
-    assert res and res.reason == "due_soon_start" and len(client.sent) == n0 + 2
-    assert "مهلت" in client.sent[-1][1]
-    # before configured hour → nothing
-    assert rem.tick(client, db, now=datetime(2026, 10, 11, 8, 0)) is None
-    # force flag from web
-    rem.request_force_send(db, requested_by="11")
-    res = rem.tick(client, db, now=datetime(2026, 10, 11, 8, 0))
-    assert res and res.reason == "forced" and db.get_setting(rem.FORCE_KEY) is None
-    # due day itself (1405/07/20) → second reminder; after → overdue repeats
-    res = rem.tick(client, db, now=datetime(2026, 10, 12, 9, 0))
-    assert res and res.reason == "due_day", res
-    res = rem.tick(client, db, now=datetime(2026, 10, 13, 9, 0))  # 21st → overdue
-    assert res and res.reason == "overdue"
-    assert rem.tick(client, db, now=datetime(2026, 10, 14, 9, 0)) is None  # repeat_days=3
-    assert rem.tick(client, db, now=datetime(2026, 10, 16, 9, 0)).reason == "overdue"
-    assert "دریافت‌کنندگان فعلی (2)" in rem.status_text(db)
-    print("  reminders schedule/recipients/force OK")
+    # before the configured hour → nothing is sent
+    assert rem.tick(client, db, now=datetime(2026, 11, 22, 8, 0)) is None and not client.sent
+    print("  reminders defaults OK")
 
 
 def test_bot_flow(tmp: Path) -> None:
@@ -291,7 +242,7 @@ def test_bot_flow(tmp: Path) -> None:
     f5 = write_month(tmp / "b5", "مرداد", 1.1)
     f6 = write_month(tmp / "b6", "شهریور", 1.2)
     txt, btns = send("701", kb.BTN_MG_BULK)
-    assert "📝 آمار تولید" in txt and "سکوئنس" in txt and "خودکار" in txt, txt
+    assert "اکسل آمار تولید" in txt and "سکوئنس" in txt and "خودکار" in txt, txt
     assert {kb.BTN_MG_BULK_DONE, kb.BTN_MG_BULK_STOP, kb.BTN_BACK} <= set(btns), btns
     order = [f6["slab_consumption"], f5["production"], f4["production"], f6["production"],
              f5["billet_consumption"], f4["billet_consumption"], f6["billet_consumption"],
@@ -347,8 +298,9 @@ def test_bot_flow(tmp: Path) -> None:
     txt, btns = send("701", kb.BTN_BOT_SETTINGS)
     assert kb.BTN_SET_REMINDERS in btns
     txt, btns = send("701", kb.BTN_SET_REMINDERS)
-    assert "غیرفعال" in txt and kb.BTN_RM_ENABLE in btns
+    assert "هشدار ماهانه" in txt and kb.BTN_RM_DISABLE in btns
     txt, btns = send("701", kb.BTN_RM_ROLES)
+    send("701", "⬜ کاردان مسئول")
     send("701", "✅ کاردان مسئول")
     txt, btns = send("701", "⬜ تکنسین")
     assert "✅ تکنسین" in btns
@@ -357,16 +309,16 @@ def test_bot_flow(tmp: Path) -> None:
     txt, _ = send("701", "1")
     assert "تغییر" in txt
     send("701", kb.BTN_RM_SCHEDULE)
-    txt, _ = send("701", "40 2 3 9 3")
+    txt, _ = send("701", "40 21 24 1")
     assert "باید بین" in txt
-    txt, btns = send("701", "7 2 3 9 3")
+    txt, btns = send("701", "8 20 24 1")
     assert "ذخیره شد" in txt
     txt, btns = send("701", kb.BTN_RM_ENABLE)
     assert "فعال شد" in txt and kb.BTN_RM_DISABLE in btns
     from services import mandatory_reminders as rem
 
     cfg = rem.load_config(db)
-    assert cfg["enabled"] and cfg["due_day"] == 7 and "technician" in cfg["roles"] and "responsible_officer" not in cfg["roles"]
+    assert cfg["enabled"] and cfg["hour"] == 8 and "technician" in cfg["roles"] and "responsible_officer" not in cfg["roles"]
     n0 = len(client.sent)
     txt, _ = send("701", kb.BTN_RM_SEND_NOW)
     assert "ارسال شد" in txt and len(client.sent) > n0 + 1
@@ -440,13 +392,13 @@ def test_web(tmp: Path) -> None:
     r = c.get("/settings/reminders")
     assert r.status_code == 200 and "یادآور" in r.text
     r = c.post("/settings/reminders", data={"enabled": "1", "roles": ["owner", "manager"], "user_ids": ["802"],
-                                           "due_day": "6", "lead_days": "1", "repeat_days": "2", "hour": "8", "window_months": "3"})
+                                           "hour": "8", "hour_end": "20", "repeat_hours": "24", "window_months": "2"})
     assert r.status_code == 200 and "ذخیره شد" in r.text
     from services import mandatory_reminders as rem
 
     cfg = rem.load_config(db)
-    assert cfg["enabled"] and cfg["roles"] == ["owner", "manager"] and cfg["user_ids"] == ["802"] and cfg["due_day"] == 6
-    r = c.post("/settings/reminders", data={"due_day": "99"})
+    assert cfg["enabled"] and cfg["roles"] == ["owner", "manager"] and cfg["user_ids"] == ["802"] and cfg["hour"] == 8 and cfg["window_months"] == 2
+    r = c.post("/settings/reminders", data={"hour": "99"})
     assert r.status_code == 400
     r = c.post("/settings/reminders/send-now")
     assert r.status_code == 200 and db.get_setting(rem.FORCE_KEY)

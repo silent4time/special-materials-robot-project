@@ -1,4 +1,4 @@
-"""گزارش هدف اصلی — web: ثبت ورودی (📝 آمار تولید متنی / اکسل تاندیش) + گزارش بازه از DB + سناریوها.
+"""گزارش هدف اصلی — web: ثبت ورودی (اکسل سکوئنس / فایل‌های ماهیانه) + گزارش بازه از DB + سناریوها.
 
 Thin wrapper over ``services.main_goal_report`` / ``main_goal_history`` / ``main_goal_persist``.
 """
@@ -122,6 +122,18 @@ def _page(request: Request, db: Database, user: dict, *, status_code: int = 200,
         set_flash(db, user, **{k: _user_text(kw.get(k)) for k in ("message", "error", "summary", "ocr_preview")})
         return RedirectResponse("/files", status_code=303)
     return render(request, "main_goal_report.html", _ctx(db, user, **kw), status_code=status_code)
+
+
+@router.get("/production-stats")
+@router.get("/production-stats/{rest:path}")
+def production_stats_removed(rest: str = ""):
+    """v1.7.22: the manual «آمار تولید» page was removed — old links land on the report page."""
+    from urllib.parse import quote
+
+    from services import monthly_sections as msec
+
+    return RedirectResponse(f"/reports/main-goal?msg={quote(msec.PRODUCTION_REMOVED_FA.replace(chr(10), ' '))}",
+                            status_code=303)
 
 
 @router.get("")

@@ -487,20 +487,20 @@ def _reminder_context(
     from services import mandatory_reminders as rem
 
     cfg = rem.load_config(db)
-    status = rem.compute_status(db, cfg)
-    state = rem.load_state(db)
+    info = rem.status_lines(db, cfg)
+    status = info["status"]
+    state = info["state"]
     return {
         "user": user,
         "cfg": cfg,
         "roles": ROLES,
         "users": db.list_users(active_only=True),
-        "recipients": rem.resolve_recipients(db, cfg),
+        "recipients": info["recipients"],
         "status": status,
-        "required": [
-            {"label": format_month_year(y, m), "ok": ok, "parts": [] if ok else status.parts_for(y, m)}
-            for y, m, ok in status.required
-        ],
-        "preview": rem.build_reminder_text(status),
+        "status_label": rem.status_label_fa(status, cfg),
+        "rows": info["rows"],
+        "next_send": info["next_send"],
+        "preview": rem.build_reminder_text(status, reason="start"),
         "field_labels": rem.FIELD_LABELS_FA,
         "limits": rem.LIMITS,
         "last_result": state.get("last_result"),
@@ -551,7 +551,7 @@ async def reminders_save(
                 cfg["user_ids"].append(tok)
     rem.save_config(db, cfg, updated_by=user["bale_user_id"])
     log_activity(db, user, "settings_reminders")
-    return render(request, "settings_reminders.html", _reminder_context(db, user, message="✅ تنظیمات یادآور ذخیره شد."))
+    return render(request, "settings_reminders.html", _reminder_context(db, user, message="✅ تنظیمات هشدار ماهانه ذخیره شد."))
 
 
 @router.post("/reminders/send-now")
@@ -567,7 +567,7 @@ async def reminders_send_now(
         return render(
             request,
             "settings_reminders.html",
-            _reminder_context(db, user, error="هیچ دریافت‌کننده‌ای تنظیم نشده است."),
+            _reminder_context(db, user, error="هیچ کاربری با دسترسی «ورود فایل‌ها» (یا گیرندهٔ اضافه) وجود ندارد."),
             status_code=400,
         )
     rem.request_force_send(db, requested_by=user["bale_user_id"])
@@ -575,7 +575,7 @@ async def reminders_send_now(
     return render(
         request,
         "settings_reminders.html",
-        _reminder_context(db, user, message="📨 درخواست ارسال ثبت شد؛ ربات بله حداکثر تا حدود یک دقیقه دیگر یادآور را می‌فرستد."),
+        _reminder_context(db, user, message="📨 درخواست ارسال ثبت شد؛ ربات بله حداکثر تا حدود یک دقیقه دیگر هشدار را می‌فرستد."),
     )
 
 

@@ -93,7 +93,9 @@ async def assistant_ask(request: Request, user=Depends(current_user), db: Databa
     q = str(form.get("q") or "").strip()[:500]
     if not ctx["enabled"]:
         # same as the bot: a target-tonnage question is answered with the assistant off
-        if q and tq.parse(q) is not None:
+        from services import production_answer as pa
+
+        if q and (tq.parse(q) is not None or pa.parse(q) is not None):
             ans = await run_in_threadpool(lambda: ab.answer(db, user, q, channel="web", use_llm=False))
             ctx.update(question=q, answer=ans, links=[], followups=list(ans.buttons))
             ctx.update(_table_ctx(request, ans))

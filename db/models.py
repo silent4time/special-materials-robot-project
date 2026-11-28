@@ -3274,21 +3274,33 @@ class Database:
         except Exception:  # noqa: BLE001
             return {}
 
+    def _section_heats_map(self) -> dict:
+        try:
+            from services import monthly_sections as _msec
+
+            return _msec.section_heats(self)
+        except Exception:  # noqa: BLE001
+            return {}
+
     @staticmethod
     def _ym_of_key(period_key: str) -> tuple[int, int] | None:
         m = re.fullmatch(r"m:(\d{4})-(\d{2})", str(period_key or ""))
         return (int(m.group(1)), int(m.group(2))) if m else None
 
-    def _overlay_production(self, row: Optional[dict[str, Any]], period_key: str, tons_map: dict) -> Optional[dict[str, Any]]:
+    def _overlay_production(self, row: Optional[dict[str, Any]], period_key: str, tons_map: dict,
+                            heats_map: Optional[dict] = None) -> Optional[dict[str, Any]]:
         ym = self._ym_of_key(period_key)
         tons = tons_map.get(ym) if ym else None
         if not tons:
             return row
         from services import monthly_sections as _msec
 
+        if heats_map is None:
+            heats_map = self._section_heats_map()
+        heats = heats_map.get(ym) or None
         if row is None:
-            return _msec.synthesized_production_row(ym[0], ym[1], tons)
-        out = _msec.overlay_production_row(row, tons)
+            return _msec.synthesized_production_row(ym[0], ym[1], tons, heats)
+        out = _msec.overlay_production_row(row, tons, heats)
         if out is not None and all(s in tons for s in _msec.SECTIONS):
             out["source_status"] = "valid"
             if (out.get("report_tab") or "") == "furnace":
@@ -3303,7 +3315,7 @@ class Database:
         out = dict(row) if row else None
         if raw:
             return out
-        return self._overlay_production(out, period_key, self._section_tons_map())
+        return self._overlay_production(out, period_key, self._section_tons_map(), self._section_heats_map())
 
     def list_main_goal_production(self, *, raw: bool = False) -> list[dict[str, Any]]:
         with self.connect() as conn:
@@ -3316,12 +3328,13 @@ class Database:
         tons_map = self._section_tons_map()
         if not tons_map:
             return out
+        heats_map = self._section_heats_map()
         have = {r.get("period_key") for r in out}
-        merged = [self._overlay_production(r, r.get("period_key"), tons_map) for r in out]
+        merged = [self._overlay_production(r, r.get("period_key"), tons_map, heats_map) for r in out]
         for (y, m) in sorted(tons_map):
             key = f"m:{y:04d}-{m:02d}"
             if key not in have:
-                extra = self._overlay_production(None, key, tons_map)
+                extra = self._overlay_production(None, key, tons_map, heats_map)
                 if extra:
                     merged.append(extra)
         merged.sort(key=lambda r: (str(r.get("sort_key") or ""), r.get("id") or 0))
