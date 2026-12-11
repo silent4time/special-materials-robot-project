@@ -237,10 +237,26 @@ def main() -> int:  # noqa: C901
     up = [("file", (f"{s}_1404.xlsx", f1404[s].read_bytes(), "application/octet-stream")) for s in msec.SECTIONS]
     up.append(("file", ("older.zip", zpath.read_bytes(), "application/zip")))
     up.append(("file", ("total.xlsx", SAMPLE.read_bytes(), "application/octet-stream")))
-    r = cl.post("/files/monthly", files=up)
+    def settle(r):
+        """Slow machines: the batch outlives the in-request wait → poll the progress page."""
+        import time as _t2
+
+        if r.status_code != 303:
+            return r
+        loc = r.headers["location"]
+        page = cl.get(loc)
+        for _ in range(1200):
+            if "ادامه دارد" not in page.text:
+                return page
+            _t2.sleep(0.5)
+            page = cl.get(loc)
+        raise AssertionError("monthly job did not finish")
+
+    r = settle(cl.post("/files/monthly", files=up, follow_redirects=False))
     assert r.status_code == 200, r.text[:500]
     assert "۶ فایل از ۸ ثبت شد" in r.text and "older.zip ← slab_1404.xlsx" in r.text and "⛔" in r.text, r.text[-3000:]
-    r = cl.post("/files/monthly", files=[("file", ("total.xlsx", SAMPLE.read_bytes(), "application/octet-stream"))])
+    r = settle(cl.post("/files/monthly", files=[("file", ("total.xlsx", SAMPLE.read_bytes(), "application/octet-stream"))],
+                       follow_redirects=False))
     assert r.status_code == 400 and "Total" in r.text
     # long batch → progress page (auto refresh) → result
     import time as _t
