@@ -125,6 +125,8 @@ BTN_HELP = "❓ راهنما"
 # ---------------------------------------------------------------------------
 BTN_WAREHOUSE_STOCK = "📥 به‌روزرسانی موجودی انبار"
 BTN_MONTHLY = "📥 مصرف ماهیانه اقلام"
+# v1.7.23: multi-file / multi-year monthly upload — finish the batch and get the summary
+BTN_MONTHLY_BATCH_DONE = "✅ پایان آپلود مصرف ماهیانه"
 BTN_SEQUENCE_REPORT = "📤 گزارش جامع تاندیش در سکوئنس"
 # v1.7.22: the manual «📝 آمار تولید» entry was removed (production comes from the three per-section
 # monthly consumption files' PRODUCT row). The label stays only so an old cached keyboard button
@@ -170,6 +172,8 @@ BTN_OUT_XLSX = "📊 خروجی اکسل"
 BTN_CRITICAL_COUNTS = "📝 ثبت تعداد تاندیش ماهانه"
 BTN_CRITICAL_REPORT = "📄 تولید گزارش اقلام بحرانی"
 BTN_CRITICAL_ARCHIVE = "🗂 گزارش‌های تأییدشده اقلام بحرانی"
+# v1.7.23: all settings of the «سیستم پایش انبار» method (counts, days, rates, types …)
+BTN_CRITICAL_PAYESH_SETTINGS = "⚙️ تنظیمات اقلام بحرانی (روش پایش)"
 
 # section step (مصرف روزانه / گزارش جامع / مصرف بازه‌ای) + N-tundish
 BTN_SEC_ALL = "همه بخش‌ها"
@@ -722,6 +726,11 @@ def full_replace_confirm_menu() -> dict:
     return _kb([[BTN_FULL_REPLACE_CONFIRM], [BTN_CANCEL]], "flow")
 
 
+def monthly_batch_menu() -> dict:
+    """While collecting «مصرف ماهیانه» files: finish (summary) / cancel / file guide."""
+    return _kb([[BTN_MONTHLY_BATCH_DONE], [BTN_CANCEL, BTN_FILE_GUIDE], [BTN_HELP]], "flow")
+
+
 def cancel_pending_menu(*, guide: bool = False, nav: bool = True) -> dict:
     """While waiting for a file / typed value: cancel (+ file guide when relevant).
 
@@ -760,7 +769,8 @@ def inbound_history_menu(labels: list[str] | None = None) -> dict:
 
 def critical_items_menu() -> dict:
     # The archive label is long, so it stays a full-width row.
-    return _kb([[BTN_CRITICAL_COUNTS, BTN_CRITICAL_REPORT], [BTN_CRITICAL_ARCHIVE]], "critical")
+    return _kb([[BTN_CRITICAL_COUNTS, BTN_CRITICAL_REPORT], [BTN_CRITICAL_PAYESH_SETTINGS],
+                [BTN_CRITICAL_ARCHIVE]], "critical")
 
 
 def critical_counts_entry_menu() -> dict:
@@ -804,15 +814,53 @@ BTN_CRITICAL_RENO_WITHOUT = "بدون نوسازی"
 CB_CRITICAL_RENO_PREFIX = "ci|reno|"
 
 
+BTN_CRITICAL_PAYESH = "روش پایش انبار"
+
+
 def critical_reno_inline_keyboard() -> dict:
     return BaleClient.inline_keyboard(
         [
+            [{"text": f"📊 {BTN_CRITICAL_PAYESH} (پیشنهادی)", "callback_data": f"{CB_CRITICAL_RENO_PREFIX}payesh"}],
             [
                 {"text": f"🔧 {BTN_CRITICAL_RENO_WITH}", "callback_data": f"{CB_CRITICAL_RENO_PREFIX}with"},
                 {"text": f"🩹 {BTN_CRITICAL_RENO_WITHOUT}", "callback_data": f"{CB_CRITICAL_RENO_PREFIX}without"},
             ]
         ]
     )
+
+
+# v1.7.23 «⚙️ تنظیمات اقلام بحرانی (روش پایش)» — inline actions
+CB_PAYESH_PREFIX = "pay|"
+
+
+def payesh_settings_inline_keyboard(counts_mode_label: str = "") -> dict:
+    p = CB_PAYESH_PREFIX
+    return BaleClient.inline_keyboard([
+        [{"text": "📝 تعداد تاندیش هر بخش", "callback_data": f"{p}counts"},
+         {"text": "🔁 منبع تعداد تاندیش", "callback_data": f"{p}mode"}],
+        [{"text": "📆 تعداد روز دورهٔ شمارش", "callback_data": f"{p}span"}],
+        [{"text": "🏠 دورهٔ نیاز اقلام داخلی", "callback_data": f"{p}reqd"},
+         {"text": "🌍 دورهٔ نیاز اقلام خارجی", "callback_data": f"{p}reqf"}],
+        [{"text": "🔢 نرخ مصرف اقلام", "callback_data": f"{p}rates"},
+         {"text": "🏷 نوع قلم (داخلی/خارجی)", "callback_data": f"{p}type"}],
+        [{"text": "⛔ فعال/غیرفعال کردن قلم", "callback_data": f"{p}excl"}],
+        [{"text": "♻️ بازگشت به پیش‌فرض پایش", "callback_data": f"{p}reset"}],
+        [{"text": "📄 تولید گزارش به روش پایش", "callback_data": f"{p}run"}],
+    ])
+
+
+def payesh_reset_confirm_keyboard() -> dict:
+    p = CB_PAYESH_PREFIX
+    return BaleClient.inline_keyboard([[{"text": "✅ بله، پیش‌فرض شود", "callback_data": f"{p}reset_ok"},
+                                        {"text": "✖️ خیر", "callback_data": f"{p}show"}]])
+
+
+def payesh_counts_mode_keyboard() -> dict:
+    p = CB_PAYESH_PREFIX
+    return BaleClient.inline_keyboard([
+        [{"text": "آخرین ثبت دستی تعداد تاندیش", "callback_data": f"{p}cm_latest"}],
+        [{"text": "ثبت امروز یا میانگین لاگ توالی ۳ ماه", "callback_data": f"{p}cm_log"}],
+    ])
 
 
 # v1.7.20 «📄 خلاصه مصرف ماهیانه»: ۱ بیلت ۲ بلوم ۳ اسلب ۴ مجموع بخش‌ها

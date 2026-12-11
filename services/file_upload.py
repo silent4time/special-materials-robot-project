@@ -70,6 +70,8 @@ class UploadOutcome:
     completion_alert: dict | None = None
     # v1.7.20: per-section monthly consumption registration result
     monthly_sections: dict | None = None
+    # v1.7.23: rows kept in the clean file (batch summary of multi-file monthly uploads)
+    kept_rows: int | None = None
 
     def __post_init__(self) -> None:
         if self.approval_requests is None:
@@ -536,6 +538,7 @@ def process_upload(
         unit_alert=unit_alert, missing_alert=missing_alert,
         approval_requests=approval_reqs, completion_alert=completion_alert,
         monthly_sections=monthly_sections,
+        kept_rows=int(new_kept),
         text=(
             f"{head}\n"
             f"از {result.raw_row_count} ردیف خام، {new_kept} ردیف نگه داشته شد."
