@@ -21,6 +21,8 @@ re-rendered from the DB row if they ever go missing. Permission: ``report.critic
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import json
 import shutil
 from datetime import datetime
@@ -28,7 +30,20 @@ from pathlib import Path
 from typing import Any
 
 import config
-from analytics.critical_items import RENO_LABEL_FA, normalize_reno_mode
+from analytics.critical_items import RENO_LABEL_FA as _RENO_LABEL_FA, normalize_reno_mode
+
+# v1.7.23: third calculation mode «روش پایش انبار» (services.payesh_critical)
+CRIT_PAYESH = "payesh"
+RENO_LABEL_FA = {**_RENO_LABEL_FA, CRIT_PAYESH: "روش پایش انبار"}
+CRIT_MODES = (CRIT_PAYESH, "with", "without")
+
+
+def normalize_mode(value: object) -> str:
+    """«payesh»/«پایش» → payesh, everything else → with / without (classic)."""
+    text = "".join(str(value or "").split()).replace("\u200c", "").lower()
+    if text in {"payesh", "پایش", "روشپایشانبار", "روشپایش"}:
+        return CRIT_PAYESH
+    return normalize_reno_mode(value)
 from db.models import Database
 
 STATUS_DRAFT = "draft"
@@ -147,7 +162,7 @@ def sheets_of(report: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _file_prefix(report: dict[str, Any], final: bool) -> str:
     date_tag = str(report["report_date"]).replace("/", "-")
-    mode = "با_نوسازی" if report["reno_mode"] == "with" else "بدون_نوسازی"
+    mode = {"with": "با_نوسازی", CRIT_PAYESH: "روش_پایش"}.get(report["reno_mode"], "بدون_نوسازی")
     tag = "تأییدشده" if final else "پیش‌نویس"
     return f"لیست_اقلام_بحرانی_{date_tag}_{mode}_{tag}_{int(report['id'])}"
 
@@ -205,8 +220,11 @@ def create_draft(
     )
 
     ensure_schema(db)
-    reno_mode = normalize_reno_mode(reno_mode)
+    reno_mode = normalize_mode(reno_mode)
     uid = str(user.get("bale_user_id") or "")
+    if reno_mode == CRIT_PAYESH:
+        return _create_payesh_draft(db, user, source=source, letterhead_path=letterhead_path,
+                                    report_date=report_date, inventory_df=inventory_df)
     tmp_dir = Path(config.REPORT_DIR) / "critical_items" / (uid or "web") / "_build"
     res = generate_critical_items_files(
         db, user, report_date=report_date, output_dir=tmp_dir, file_prefix="build",
@@ -230,6 +248,63 @@ def create_draft(
     report = get_report(db, report_id)
     _render(db, report, final=False, letterhead_path=letterhead_path)
     return get_report(db, report_id), res
+
+
+@dataclass
+class PayeshDraftResult:
+    """What the bot / web need after building a «روش پایش انبار» draft."""
+
+    error: str | None = None
+    comp: Any = None
+    reno_mode: str = CRIT_PAYESH
+    rates_hint: bool = False
+    rates_note: str = ""
+
+    @property
+    def header_note(self) -> str:
+        if self.comp is None:
+            return ""
+        from services import payesh_critical as pc
+
+        return pc.method_note(self.comp.settings)
+
+
+def _create_payesh_draft(db: Database, user: dict[str, Any], *, source: str, letterhead_path: Any,
+                         report_date: Any, inventory_df: Any):
+    from analytics.frames import load_primary_inventory
+    from services import payesh_critical as pc
+
+    res = PayeshDraftResult()
+    inv = inventory_df if inventory_df is not None else load_primary_inventory(db, user)
+    if inv is None or getattr(inv, "empty", True):
+        res.error = "منبع اصلی یافت نشد."
+        return None, res
+    comp = pc.compute(db, inv, report_date=report_date)
+    res.comp = comp
+    if not comp.rows:
+        res.error = ("قلمی با نیاز مثبت (کسری) به روش پایش انبار یافت نشد.\n"
+                     + pc.basis_sentence(comp.counts) + ".\n" + pc.method_note(comp.settings))
+        return None, res
+    uid = str(user.get("bale_user_id") or "")
+    title = f"لیست اقلام بحرانی نسوز تاندیش — روش پایش انبار ({comp.counts.report_date})"
+    with db.connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO critical_item_reports (status, reno_mode, report_date, title, "
+            "company_count, contractor_count, sheets_json, user_notes, source, created_by, "
+            "created_by_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)",
+            (STATUS_DRAFT, CRIT_PAYESH, comp.counts.report_date, title, len(comp.rows), len(comp.contractor),
+             json.dumps(_json_sheets(pc.sheets(comp)), ensure_ascii=False), source, uid, _name(user), _now()),
+        )
+        report_id = int(cur.lastrowid)
+    report = get_report(db, report_id)
+    _render(db, report, final=False, letterhead_path=letterhead_path)
+    return get_report(db, report_id), res
+
+
+def _json_sheets(sheets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    from services.critical_items_report import sheets_payload
+
+    return sheets_payload(sheets)
 
 
 def _editable(report: dict[str, Any] | None) -> str | None:

@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}تنظیمات اقلام بحرانی — روش پایش انبار{% endblock %}
+{% block content %}
+<div class="card">
+  <h1>⚙️ تنظیمات اقلام بحرانی — روش پایش انبار</h1>
+  <p class="muted">همان تنظیمات «سیستم پایش انبار نسوز تاندیش» و همان دکمهٔ ربات («⚙️ تنظیمات اقلام بحرانی (روش پایش)»). نقش‌های مجاز: مالک، مدیر، کاردان مسئول.
+    <a href="/reports#critical-items">بازگشت به اقلام بحرانی</a></p>
+  {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
+  {% if error %}<div class="alert err" style="white-space:pre-line">{{ error }}</div>{% endif %}
+  <p class="muted">فرمول: مصرف روزانه = (نرخ اسلب×تعداد اسلب + نرخ بیلت×تعداد بیلت + نرخ بلوم×تعداد بلوم) ÷ تعداد روز دورهٔ شمارش؛
+    نیاز = ⌈مصرف روزانه × دورهٔ نیاز − موجودی شرکت⌉؛ حد تحمل(روز) = ⌈موجودی ÷ مصرف روزانه⌉؛ فقط اقلام با نیاز مثبت در فهرست اقلام بحرانی می‌آیند.</p>
+  <pre class="muted" style="white-space:pre-wrap">{{ settings_text }}</pre>
+</div>
+<div class="card">
+  <h2>📝 تعداد تاندیش هر بخش</h2>
+  <p class="muted">در حال استفاده: اسلب {{ counts.slab|round(2) }} | بیلت {{ counts.billet|round(2) }} | بلوم {{ counts.bloom|round(2) }} — منبع: {{ counts.source_fa }}</p>
+  <form method="post" action="/reports/critical-items/counts" class="form-grid">
+    <input type="hidden" name="back" value="payesh">
+    <label>تعداد تاندیش اسلب<input type="number" name="count_slab" min="0" step="1" required value="{{ today_counts.slab if today_counts else counts.slab|int }}"></label>
+    <label>تعداد تاندیش بیلت<input type="number" name="count_billet" min="0" step="1" required value="{{ today_counts.billet if today_counts else counts.billet|int }}"></label>
+    <label>تعداد تاندیش بلوم<input type="number" name="count_bloom" min="0" step="1" required value="{{ today_counts.bloom if today_counts else counts.bloom|int }}"></label>
+    <div class="report-actions"><button type="submit" class="btn">ذخیرهٔ تعداد تاندیش</button></div>
+  </form>
+</div>
+<form method="post" action="/reports/critical-items/payesh-settings">
+<div class="card">
+  <h2>📆 روزها و منبع تعداد تاندیش</h2>
+  <div class="form-grid">
+    <label>منبع تعداد تاندیش
+      <select name="counts_mode">{% for val, label in counts_modes %}<option value="{{ val }}" {% if val == st.counts_mode %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+    </label>
+    <label>تعداد روز دورهٔ شمارش تاندیش (روز یا «۱ ماه»)<input type="text" name="span_days" value="{{ st.span_days }}" required></label>
+    <label>دورهٔ نیاز اقلام داخلی (روز یا «۳ ماه»)<input type="text" name="req_domestic" value="{{ st.req_domestic }}" required></label>
+    <label>دورهٔ نیاز اقلام خارجی (روز یا «۶ ماه»)<input type="text" name="req_foreign" value="{{ st.req_foreign }}" required></label>
+  </div>
+  <p class="muted">فعلی: دورهٔ شمارش {{ days_label(st.span_days) }} | داخلی {{ days_label(st.req_domestic) }} | خارجی {{ days_label(st.req_foreign) }}</p>
+</div>
+<div class="card">
+  <h2>🔢 نرخ مصرف هر تاندیش، نوع و فعال بودن اقلام</h2>
+  <p class="muted">مقدار پیش‌فرض هر خانه نرخ سیستم پایش است؛ خانهٔ خالی یعنی صفر. ستون «غیرفعال» قلم را از فهرست اقلام بحرانی کنار می‌گذارد.</p>
+  <div class="table-wrap"><table class="table">
+    <thead><tr><th>کد چهاررقمی</th><th>کد و شرح کالا</th><th>واحد</th><th>نرخ اسلب</th><th>نرخ بیلت</th><th>نرخ بلوم</th><th>نوع</th><th>غیرفعال</th><th>توضیح</th></tr></thead>
+    <tbody>
+    {% for it in items %}
+    <tr{% if it.changed %} style="background:#fff2cc"{% endif %}>
+      <td><bdi>{{ it.code }}</bdi></td>
+      <td>{{ it.desc }}</td>
+      <td>{{ it.unit }}</td>
+      {% for side in ("slab", "billet", "bloom") %}
+      <td><input type="text" name="r_{{ it.code }}_{{ side }}" value="{{ '%g'|format(it[side]) if it[side] else '' }}" style="width:5.5rem;direction:ltr;text-align:center"></td>
+      {% endfor %}
+      <td><select name="t_{{ it.code }}">{% for val, label in type_fa.items() %}<option value="{{ val }}" {% if val == it.type %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></td>
+      <td style="text-align:center"><input type="checkbox" name="x_{{ it.code }}" value="1" {% if it.excluded %}checked{% endif %}></td>
+      <td class="muted">{{ it.note }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <div class="report-actions" style="margin-top:1rem">
+    <button class="btn" type="submit" name="action" value="save">💾 ذخیرهٔ همهٔ تنظیمات</button>
+    <button class="btn" type="submit" name="action" value="reset" formnovalidate onclick="return confirm('همهٔ تنظیمات روش پایش به پیش‌فرض برگردد؟')">♻️ بازگشت به پیش‌فرض پایش</button>
+  </div>
+</div>
+</form>
+<div class="card">
+  <form method="post" action="/reports/critical-items/draft" class="report-actions">
+    <input type="hidden" name="renovation" value="payesh">
+    <button class="btn" type="submit">📄 تولید پیش‌نویس گزارش اقلام بحرانی به روش پایش</button>
+  </form>
+</div>
+{% endblock %}

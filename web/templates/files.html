@@ -6,6 +6,8 @@
   <p class="muted">همان ۳ ورودی ربات با همان پردازش و همان مجوز («ورود فایل‌ها»).</p>
   {% if message %}<div class="alert ok">{{ message }}</div>{% endif %}
   {% if error %}<div class="alert err" style="white-space:pre-wrap">{{ error }}</div>{% endif %}
+  {% if refresh_url %}<p class="muted"><a class="btn" href="{{ refresh_url }}">🔄 به‌روزرسانی وضعیت</a></p>
+  <script>setTimeout(function () { location.href = {{ refresh_url|tojson }}; }, 5000);</script>{% endif %}
   {% if summary %}<pre class="muted" style="white-space:pre-wrap">{{ summary }}</pre>{% endif %}
   {% if ocr_preview %}<details><summary>جزئیات خوانش عکس</summary><pre class="muted">{{ ocr_preview }}</pre></details>{% endif %}
   {% if new_inbound %}<p>📄 گزارش اقلام ورودی به انبار: <a class="btn" href="/files/inbound/{{ new_inbound.id }}.pdf">PDF</a> <a class="btn" href="/files/inbound/{{ new_inbound.id }}.xlsx">اکسل</a></p>{% endif %}
@@ -20,8 +22,9 @@
 </div>
 <div class="card" id="monthly">
   <h2>📥 مصرف ماهیانه اقلام</h2>
+  <p class="muted">یک یا چند فایل را با هم انتخاب کنید — فایل هر بخش (بیلت 4-13، بلوم 4-12، اسلب 4-11)، حتی برای چند سال مختلف؛ یک فایل فشردهٔ <bdi>.zip</bdi> شامل همهٔ آن‌ها هم پذیرفته می‌شود. بخش و سال/ماه‌های هر فایل خودکار تشخیص داده می‌شود، فایل‌ها از قدیمی‌ترین به جدیدترین پردازش می‌شوند و نتیجهٔ هر فایل جدا نمایش داده می‌شود. فایل «مجموع» (Total — 4-14) پذیرفته نمی‌شود.</p>
   <form method="post" action="/files/monthly" enctype="multipart/form-data" class="form-grid">
-    <input type="file" name="file" accept=".xlsx" required><button class="btn" type="submit">ارسال</button>
+    <input type="file" name="file" accept=".xlsx,.zip" multiple required><button class="btn" type="submit">ارسال همهٔ فایل‌ها</button>
   </form>
   {{ file_guide("monthly_consumption")|safe }}
 </div>

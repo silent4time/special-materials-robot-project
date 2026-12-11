@@ -208,6 +208,15 @@ python scripts/seed_real_samples.py
 جداول: `main_goal_production`, `main_goal_consumption` (+ materials), `main_goal_tundish_sequences`, به‌علاوه `main_goal_months` / `main_goal_reports`.
 تست: `python scripts/smoke_main_goal_db_range.py` و `python scripts/smoke_v1722_production.py` (استخراج تولید از فایل‌های بخش‌ها + حذف ورود دستی).
 
+## اقلام بحرانی به «روش پایش انبار» (از v1.7.23)
+
+- فرمول سامانهٔ `system-payesh-anbar-nasoz-tandish` (`services/payesh_critical.py`): مصرف روزانه = Σ(نرخ بخش × تعداد تاندیش بخش) ÷ روزِ دورهٔ شمارش؛ نیاز = سقف(مصرف روزانه × دورهٔ نیاز داخلی/خارجی − موجودی شرکت)؛ تحمل = سقف(موجودی ÷ مصرف روزانه).
+- تنظیمات (کلید `payesh_critical_settings` در `bot_settings`): تعداد تاندیش، روزِ دورهٔ شمارش، دورهٔ نیاز داخلی/خارجی، نرخ‌ها، نوع و اقلام غیرفعال. ربات: «⚠️ اقلام بحرانی ← ⚙️ تنظیمات اقلام بحرانی (روش پایش)»؛ وب: `/reports/critical-items/payesh-settings`.
+
+## آپلود چندفایلی مصرف ماهیانه (از v1.7.23)
+
+- چند فایل بخش (حتی چند سال) یا یک `.zip` در ربات و `/files` وب؛ `services/monthly_batch.py` فایل‌ها را از قدیمی‌ترین سال/ماه با همان مسیر تک‌فایلی پردازش و خلاصهٔ هر فایل را گزارش می‌کند. فایل Total رد می‌شود.
+
 ## هشدار ماهانهٔ آپلود فایل‌ها (از v1.7.22)
 
 بله: **⚙️ تنظیمات ربات → 🔔 یادآورها**؛ وب: `/settings/reminders` (فقط مالک / مدیر).

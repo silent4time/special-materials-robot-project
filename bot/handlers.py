@@ -170,6 +170,8 @@ class BotApp:
         self._main_source_pending: dict[str, dict[str, Any]] = {}
         # After Excel pick/upload: "upload" | "main_source" | "main"
         self._upload_return_menu: dict[str, str] = {}
+        # v1.7.23: multi-file monthly consumption batch per user (results so far)
+        self._monthly_batch: dict[str, dict[str, Any]] = {}
         # site stock interactive entry: uid -> {group, items, values, awaiting_idx, walk_idx, guided, chat_id, message_id}
         self._site_stock_pending: dict[str, dict[str, Any]] = {}
         # user-management interactive flows
@@ -1775,6 +1777,21 @@ class BotApp:
                 kb.cancel_pending_menu(guide=True),
             )
             return
+        if file_type == "monthly_consumption":
+            self._monthly_batch.pop(uid, None)
+            self._reply(
+                message,
+                "📥 مصرف ماهیانه اقلام — آپلود یک یا چند فایل\n"
+                "فایل اکسل هر بخش را به‌صورت Document بفرستید: بیلت (4-13)، بلوم (4-12)، اسلب (4-11).\n"
+                "• می‌توانید چند فایل را با هم انتخاب کنید یا پشت سر هم بفرستید — حتی فایل‌های چند سال مختلف "
+                "(مثلاً ۳ بخش × چند سال)؛ یک فایل فشردهٔ .zip شامل همهٔ آن‌ها هم پذیرفته می‌شود.\n"
+                "• بخش و سال/ماه‌های هر فایل خودکار تشخیص داده می‌شود و نتیجهٔ هر فایل جدا اعلام می‌شود.\n"
+                "• فایل «مجموع» (Total — 4-14) پذیرفته نمی‌شود؛ «مجموع بخش‌ها» از سه فایل بخش‌ها حساب می‌شود.\n"
+                f"پس از آخرین فایل «{kb.BTN_MONTHLY_BATCH_DONE}» را بزنید تا خلاصهٔ کامل را بگیرید.\n"
+                f"اگر منصرف شدید، «{kb.BTN_CANCEL_PENDING}» را بزنید.",
+                kb.monthly_batch_menu(),
+            )
+            return
         self._reply(
             message,
             f"لطفاً فایل Excel مربوط به «{label}» را همین حالا به‌صورت Document ارسال کنید.\n"
@@ -1809,6 +1826,12 @@ class BotApp:
         self.db.set_pending_file_type(user["bale_user_id"], None)
         self._await_category_code.discard(uid)
         self._main_source_pending.pop(uid, None)
+        batch_summary = self._finish_monthly_batch(user)
+        if batch_summary is not None:
+            # files already processed stay saved — tell the user exactly what was kept
+            self._reply(message, "آپلود بستهٔ مصرف ماهیانه بسته شد؛ فایل‌های پردازش‌شده ذخیره ماندند.\n\n"
+                        + batch_summary, self._keyboard_for_upload_return(user, default="upload"))
+            return
         if self._backup_restore_pending.pop(uid, None) is not None:
             self._reply(message, "بازگردانی لغو شد.", kb.backup_menu(user))
             return
@@ -1864,6 +1887,10 @@ class BotApp:
         if not file_id:
             self._reply(message, "فایل نامعتبر است.")
             return
+        if pending == "monthly_consumption":
+            # v1.7.23: any number of files (several years) or a .zip, processed one by one
+            self._on_monthly_batch_document(message, user, session, file_id, file_name, upload_origin)
+            return
         if not file_name.lower().endswith(".xlsx"):
             self._reply(
                 message,
@@ -1917,6 +1944,122 @@ class BotApp:
             # v1.7.20: owner/manager approval requests + new-id completion message
             file_upload.notify_outcome(
                 self.db, out, user, send=lambda cid, text, markup=None: self.client.send_message(cid, text, markup))
+
+    # ---------- v1.7.23: multi-file / multi-year «مصرف ماهیانه» ----------
+    def _on_monthly_batch_document(self, message: dict, user: dict, session: dict, file_id: str,
+                                   file_name: str, upload_origin: str | None) -> None:
+        from services import monthly_batch as mb
+
+        uid = str(user["bale_user_id"])
+        if not (mb.is_xlsx_name(file_name) or mb.is_zip_name(file_name)):
+            self._reply(
+                message,
+                f"فقط .xlsx یا فایل فشردهٔ .zip پذیرفته می‌شود. (دریافت شد: {file_name or 'بدون‌نام'})\n"
+                "هنوز در انتظار فایل‌های «مصرف ماهیانه اقلام» هستید.",
+                kb.monthly_batch_menu(),
+            )
+            return
+        # heavy (≈ ½ min per file): background pool, per-user order kept; the same lock
+        # label serializes uploads of two users (shared منبع اصلی / monthly tables)
+        self._reply(message, f"⏳ «{file_name}» دریافت شد؛ در حال پردازش… فایل‌های بعدی را هم می‌توانید بفرستید.")
+        self._heavy(message, "پردازش مصرف ماهیانه", False,
+                    lambda: self._monthly_batch_work(message, user, session, file_id, file_name, upload_origin))
+
+    def _monthly_batch_work(self, message: dict, user: dict, session: dict, file_id: str,
+                            file_name: str, upload_origin: str | None) -> None:
+        from services import monthly_batch as mb
+
+        uid = str(user["bale_user_id"])
+        dest_dir = UPLOAD_DIR / uid / str(session["id"])
+        dest = mb.unique_raw_path(dest_dir, "incoming")
+        if mb.is_zip_name(file_name):
+            dest = dest.with_suffix(".zip")
+        try:
+            self.client.download_file(file_id, dest)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("download failed")
+            self._reply(message, user_errors.error_fa("دانلود فایل از بله ناموفق بود", exc), kb.monthly_batch_menu())
+            return
+        try:
+            files, bad = mb.expand_inputs([(file_name, dest)], dest_dir / "zip_members")
+            res = mb.process_files(self.db, user, files, actor_fa=self._format_actor(user),
+                                   upload_origin=upload_origin, pre_rejected=bad)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("monthly batch upload failed")
+            self.db.set_pending_file_type(uid, "monthly_consumption")
+            self._reply(message, user_errors.error_fa("پردازش فایل مصرف ماهیانه ناموفق بود", exc),
+                        kb.monthly_batch_menu())
+            return
+        finally:
+            if mb.is_zip_name(file_name):
+                dest.unlink(missing_ok=True)
+        # keep waiting for more files of the same batch
+        self.db.set_pending_file_type(uid, "monthly_consumption")
+        state = self._monthly_batch.setdefault(uid, {"items": [], "approval": None})
+        start = len(state["items"]) + 1
+        state["items"].extend(res.items)
+        for out in res.outcomes:
+            if out.pending != "monthly_consumption":
+                self._after_upload_side_effects(message, user, out)
+            elif out.approval_requests or out.completion_alert:
+                state["approval"] = out  # only the newest «محل استفاده» request is live
+        lines = [mb.item_line(start + i, it) for i, it in enumerate(res.items)]
+        self._reply(
+            message,
+            "\n".join(lines) + "\n\n"
+            f"📎 فایل بعدی را بفرستید (تا اینجا {mb.fa(len(state['items']))} فایل)؛ "
+            f"پس از آخرین فایل «{kb.BTN_MONTHLY_BATCH_DONE}» را بزنید.",
+            kb.monthly_batch_menu(),
+        )
+
+    def _after_upload_side_effects(self, message: dict, user: dict, out: Any) -> None:
+        """Inbound report / unit alerts / approval notices of one successful upload outcome."""
+        reply_menu = kb.monthly_batch_menu()
+        if out.inbound_report and out.inbound_report.get("id"):
+            self._send_inbound_report_files(message, out.inbound_report, user, reply_menu)
+        if out.unit_alert:
+            from services.unit_mismatch import send_alert
+
+            send_alert(self.client, self.db, out.unit_alert, uploader=str(user["bale_user_id"]))
+        if out.missing_alert:
+            from services.unit_mismatch import send_alert as _send
+
+            _send(self.client, self.db, out.missing_alert, uploader=str(user["bale_user_id"]))
+        if out.approval_requests or out.completion_alert:
+            file_upload.notify_outcome(
+                self.db, out, user, send=lambda cid, text, markup=None: self.client.send_message(cid, text, markup))
+
+    def _finish_monthly_batch(self, user: dict) -> str | None:
+        """Close the batch: summary text (None when nothing was sent) + deferred approval notice."""
+        from services import monthly_batch as mb
+
+        uid = str(user["bale_user_id"])
+        state = self._monthly_batch.pop(uid, None)
+        if not state or not state.get("items"):
+            return None
+        out = state.get("approval")
+        if out is not None:
+            try:
+                file_upload.notify_outcome(
+                    self.db, out, user,
+                    send=lambda cid, text, markup=None: self.client.send_message(cid, text, markup))
+            except Exception:  # noqa: BLE001
+                logger.exception("monthly batch approval notice failed")
+        return mb.summary_fa(self.db, mb.BatchResult(items=state["items"]))
+
+    def on_monthly_batch_done(self, message: dict) -> None:
+        user = self._user_or_deny(message)
+        if not user:
+            return
+        uid = str(user["bale_user_id"])
+        self.db.set_pending_file_type(uid, None)
+        summary = self._finish_monthly_batch(user)
+        menu = self._keyboard_for_upload_return(user, default="upload")
+        if summary is None:
+            self._reply(message, "هنوز فایلی از «مصرف ماهیانه اقلام» دریافت نشده بود؛ چیزی تغییر نکرد.", menu)
+            return
+        session = self.db.get_or_create_session(uid)
+        self._reply(message, summary + "\n\n" + self._status_text(session, user), menu)
 
     # ---------- 📊 گزارش جامع (merged «گزارش کلی مواد» + «PDF کامل تحلیل») ----------
     def on_comprehensive_prompt(self, message: dict) -> None:
@@ -3394,6 +3537,9 @@ class BotApp:
             "(یا میانگین لاگ توالی تاندیش ۳ ماه کامل گذشته)؛ نیاز = مصرف پیش‌بینی‌شده از امروز "
             "(اجناس داخلی ۳ ماه، اجناس وارداتی ۶ ماه) − موجودی امروز؛ فقط اقلام با نیاز مثبت.\n"
             f"«با نوسازی»: {_reno.MODE_WITH_TEXT_FA}؛ در نیمهٔ اول سال نوسازی لحاظ نمی‌شود.\n"
+            "📊 «روش پایش انبار» (پیشنهادی، از سیستم پایش انبار نسوز تاندیش): مصرف روزانه = Σ(نرخ هر بخش × تعداد "
+            "تاندیش آن بخش) ÷ تعداد روز؛ نیاز = مصرف روزانه × دورهٔ نیاز (داخلی ۴۰ / خارجی ۱۸۰ روز، قابل تغییر) − "
+            f"موجودی؛ همهٔ تنظیمات در «{kb.BTN_CRITICAL_PAYESH_SETTINGS}».\n"
             "نقش‌های مجاز: مالک، مدیر، کاردان مسئول."
             f"{extra}",
             kb.critical_items_menu(),
@@ -3452,6 +3598,12 @@ class BotApp:
             "count_billet",
             "count_bloom",
             "count_slab",
+            "pay_span",
+            "pay_reqd",
+            "pay_reqf",
+            "pay_rates",
+            "pay_type",
+            "pay_excl",
         }:
             return False
 
@@ -3473,6 +3625,7 @@ class BotApp:
             kb.BTN_CRITICAL_COUNTS,
             kb.BTN_CRITICAL_REPORT,
             kb.BTN_CRITICAL_ARCHIVE,
+            kb.BTN_CRITICAL_PAYESH_SETTINGS,
         }:
             return False  # let button handlers take over
 
@@ -3481,6 +3634,10 @@ class BotApp:
 
         if await_kind == "draft_notes":
             self._on_critical_draft_notes_text(message, user, pending, raw)
+            return True
+
+        if str(await_kind).startswith("pay_"):
+            self._on_payesh_setting_text(message, user, await_kind, raw)
             return True
 
         if await_kind == "year":
@@ -3547,8 +3704,10 @@ class BotApp:
         if await_kind == "reno_mode":
             from analytics.critical_items import RENO_WITH, RENO_WITHOUT
 
-            norm = raw.replace("🔧", "").replace("🩹", "").strip()
-            if norm == kb.BTN_CRITICAL_RENO_WITHOUT:
+            norm = raw.replace("🔧", "").replace("🩹", "").replace("📊", "").replace("(پیشنهادی)", "").strip()
+            if norm in (kb.BTN_CRITICAL_PAYESH, "پایش"):
+                reno = "payesh"
+            elif norm == kb.BTN_CRITICAL_RENO_WITHOUT:
                 reno = RENO_WITHOUT
             elif norm == kb.BTN_CRITICAL_RENO_WITH:
                 reno = RENO_WITH
@@ -3620,10 +3779,13 @@ class BotApp:
         basis = critical_basis(self.db)
         label = basis.report_date if basis is not None else "امروز"
         note = f"{horizon_header_note(basis)}\n" if basis is not None else ""
-        head = "لطفاً یکی از دو دکمه را بزنید.\n" if retry else ""
+        head = "لطفاً یکی از دکمه‌ها را بزنید.\n" if retry else ""
         self._reply(
             message,
             f"{head}{note}حالت محاسبه نیاز اقلام بحرانی (تاریخ گزارش {label}) را انتخاب کنید:\n"
+            "• روش پایش انبار (پیشنهادی): فرمول سیستم پایش انبار نسوز تاندیش — مصرف روزانه = Σ(نرخ هر بخش × "
+            "تعداد تاندیش آن بخش) ÷ تعداد روز؛ نیاز = مصرف روزانه × دورهٔ نیاز (داخلی/خارجی) − موجودی؛ "
+            f"تنظیمات از «{kb.BTN_CRITICAL_PAYESH_SETTINGS}»\n"
             f"• با نوسازی: {_reno.MODE_WITH_TEXT_FA} (+ سطح ریخته‌گری)\n"
             "• بدون نوسازی: فقط پچینگ (+ سطح ریخته‌گری)؛ اقلامی که فقط نرخ نوسازی "
             "دارند فهرست نمی‌شوند.",
@@ -3642,8 +3804,10 @@ class BotApp:
             self._clear_critical_pending(uid)
             answer()
             return
-        reno = normalize_reno_mode(cq_data[len(kb.CB_CRITICAL_RENO_PREFIX):])
-        answer(f"حالت: {RENO_LABEL_FA[reno]}")
+        from services import critical_report_archive as _cra
+
+        reno = _cra.normalize_mode(cq_data[len(kb.CB_CRITICAL_RENO_PREFIX):])
+        answer(f"حالت: {_cra.RENO_LABEL_FA[reno]}")
         chat_id = (message.get("chat") or {}).get("id")
         if chat_id is not None and message.get("message_id") is not None:
             try:
@@ -3663,11 +3827,11 @@ class BotApp:
         All building is in the shared ``services.critical_items_report`` (same
         code path as the web panel; ledger applied once by load_primary_inventory).
         """
-        from analytics.critical_items import RENO_LABEL_FA, normalize_reno_mode
+        from services import critical_report_archive as _cra
         from services.critical_items_report import SEGMENT_COMPANY, SEGMENT_CONTRACTOR
 
-        reno_mode = normalize_reno_mode(reno_mode)
-        reno_label = RENO_LABEL_FA[reno_mode]
+        reno_mode = _cra.normalize_mode(reno_mode)
+        reno_label = _cra.RENO_LABEL_FA[reno_mode]
 
         uid = str(user["bale_user_id"])
         self._clear_critical_pending(uid)
@@ -3687,7 +3851,7 @@ class BotApp:
             text = res.error
             if text.startswith("منبع اصلی"):
                 text = "منبع اصلی یافت نشد. ابتدا فایل منبع اصلی را آپلود کنید."
-            elif text.startswith("قلمی"):
+            elif text.startswith("قلمی") and reno_mode != _cra.CRIT_PAYESH:
                 text = (
                     "قلمی با کسری (نیاز مثبت) در افق ۳ ماه (داخلی) / ۶ ماه (وارداتی) "
                     f"({reno_label}) یافت نشد.\n{res.header_note}"
@@ -3704,10 +3868,18 @@ class BotApp:
             return
         from services.critical_items_report import critical_items_bot_lines
 
-        label = res.counts.report_date if res.counts is not None else ""
-        lines = [f"پیش‌نویس گزارش اقلام بحرانی #{report['id']} (تاریخ گزارش {label}) — حالت «{reno_label}» ارسال شد.",
-                 res.header_note]
-        lines.extend(critical_items_bot_lines(res))
+        if reno_mode == _cra.CRIT_PAYESH:
+            from services import payesh_critical as _pc
+
+            label = res.comp.counts.report_date
+            lines = [f"پیش‌نویس گزارش اقلام بحرانی #{report['id']} (تاریخ گزارش {label}) — «{reno_label}» ارسال شد.",
+                     res.header_note]
+            lines.extend(_pc.bot_lines(res.comp))
+        else:
+            label = res.counts.report_date if res.counts is not None else ""
+            lines = [f"پیش‌نویس گزارش اقلام بحرانی #{report['id']} (تاریخ گزارش {label}) — حالت «{reno_label}» ارسال شد.",
+                     res.header_note]
+            lines.extend(critical_items_bot_lines(res))
 
         def _after_files() -> None:
             self._reply(message, "\n".join(lines), menu)
@@ -3717,10 +3889,139 @@ class BotApp:
             return
         log_activity(self.db, user, "report_critical_items_draft", report_id=int(report["id"]),
                      renovation=reno_mode)
-        if res.pdfs.get(SEGMENT_COMPANY):
+        if report.get("company_count"):
             log_activity(self.db, user, "report_critical_items", renovation=reno_mode)
-        if res.pdfs.get(SEGMENT_CONTRACTOR):
+        if report.get("contractor_count"):
             log_activity(self.db, user, "report_critical_items_contractor", renovation=reno_mode)
+
+    # ---------- v1.7.23: ⚙️ تنظیمات اقلام بحرانی (روش پایش انبار) ----------
+    def on_payesh_settings(self, message: dict) -> None:
+        user = self._user_or_deny(message)
+        if not user:
+            return
+        if self._deny_technician(message, user, perm.REPORT_CRITICAL):
+            return
+        uid = str(user["bale_user_id"])
+        self._clear_critical_pending(uid)
+        self._clear_analysis_pending(uid)
+        self._show_payesh_settings(message)
+
+    def _show_payesh_settings(self, message: dict, head: str = "") -> None:
+        from services import payesh_critical as pc
+
+        text = (f"{head}\n\n" if head else "") + pc.settings_text_fa(self.db) + (
+            "\n\nفرمول (سیستم پایش انبار نسوز تاندیش): مصرف روزانه = (نرخ اسلب×تعداد اسلب + نرخ بیلت×تعداد بیلت + "
+            "نرخ بلوم×تعداد بلوم) ÷ تعداد روز دورهٔ شمارش؛ نیاز = ⌈مصرف روزانه × دورهٔ نیاز − موجودی شرکت⌉؛ "
+            "حد تحمل(روز) = ⌈موجودی ÷ مصرف روزانه⌉؛ فقط اقلام با نیاز مثبت در فهرست می‌آیند.\n"
+            "هر تنظیم را با دکمه‌های زیر تغییر دهید (در پنل وب هم همین تنظیمات هست)."
+        )
+        self._reply(message, text, kb.critical_items_menu())
+        self.client.send_message(self._chat_id(message), "تغییر تنظیمات روش پایش:",
+                                 reply_markup=kb.payesh_settings_inline_keyboard())
+
+    _PAYESH_PROMPTS = {
+        "pay_span": "📆 تعداد روزِ دورهٔ شمارش تاندیش را بفرستید (تعداد تاندیش‌ها برای این چند روز است؛ "
+                    "پیش‌فرض پایش ۳۰ روز). مثال: «۳۰» یا «۱ ماه».",
+        "pay_reqd": "🏠 دورهٔ نیاز اقلام داخلی را بفرستید (روز یا ماه؛ پیش‌فرض پایش ۴۰ روز). مثال: «۴۰» یا «۳ ماه».",
+        "pay_reqf": "🌍 دورهٔ نیاز اقلام خارجی را بفرستید (روز یا ماه؛ پیش‌فرض پایش ۱۸۰ روز). مثال: «۱۸۰» یا «۶ ماه».",
+        "pay_rates": "🔢 نرخ مصرف هر تاندیش را بفرستید: کد چهاررقمی، سپس نرخ اسلب، بیلت، بلوم.\n"
+                     "مثال: «1581 1.3 0 0» یا «1656 بیلت=1500 بلوم=1500»؛ «-» یعنی برگشت به پیش‌فرض پایش.\n"
+                     "چند قلم را می‌توانید در چند خط با هم بفرستید.",
+        "pay_type": "🏷 نوع قلم را بفرستید: کد و سپس «داخلی» یا «خارجی». مثال: «1678 خارجی» (چند خط مجاز).",
+        "pay_excl": "⛔ کد(های) چهاررقمی را بفرستید تا غیرفعال شوند (اگر غیرفعال‌اند، دوباره فعال می‌شوند). "
+                    "مثال: «1647» یا «1647 1746».",
+    }
+
+    def _on_payesh_callback(self, cq_data: str, message: dict, user: dict, answer) -> None:
+        from services import payesh_critical as pc
+
+        if self._deny_technician(message, user, perm.REPORT_CRITICAL):
+            answer()
+            return
+        uid = str(user["bale_user_id"])
+        action = cq_data[len(kb.CB_PAYESH_PREFIX):]
+        answer()
+        if action == "show":
+            self._show_payesh_settings(message)
+            return
+        if action == "counts":
+            self.on_critical_counts_start(message)
+            return
+        if action == "mode":
+            self._reply(message, "منبع «تعداد تاندیش هر بخش» در روش پایش را انتخاب کنید:\n"
+                        "• آخرین ثبت دستی (مثل سیستم پایش: عدد ثبت‌شده تا ثبت بعدی می‌ماند)\n"
+                        "• ثبت امروز، وگرنه میانگین لاگ توالی تاندیش ۳ ماه کامل گذشته",
+                        kb.payesh_counts_mode_keyboard())
+            return
+        if action in ("cm_latest", "cm_log"):
+            pc.set_value(self.db, "counts_mode", pc.COUNTS_LATEST if action == "cm_latest" else pc.COUNTS_LOG, user)
+            log_activity(self.db, user, "payesh_settings_saved", field="counts_mode")
+            self._show_payesh_settings(message, "✅ منبع تعداد تاندیش ذخیره شد.")
+            return
+        if action == "reset":
+            self._reply(message, "همهٔ تنظیمات روش پایش (روزها، نرخ‌ها، نوع و اقلام غیرفعال) به پیش‌فرض سیستم پایش "
+                        "برگردد؟ (تعداد تاندیش ثبت‌شده تغییر نمی‌کند.)", kb.payesh_reset_confirm_keyboard())
+            return
+        if action == "reset_ok":
+            pc.reset_settings(self.db, user)
+            log_activity(self.db, user, "payesh_settings_saved", field="reset")
+            self._show_payesh_settings(message, "♻️ تنظیمات روش پایش به پیش‌فرض برگشت.")
+            return
+        if action == "run":
+            self._run_critical_items_report(message, user, reno_mode="payesh")
+            return
+        key = f"pay_{action}"
+        if key in self._PAYESH_PROMPTS:
+            self._critical_pending[uid] = {"mode": "payesh", "await": key}
+            extra = ""
+            if key in ("pay_rates", "pay_type", "pay_excl"):
+                extra = pc.rates_table_fa(self.db) + "\n\n"
+            self._reply(message, extra + self._PAYESH_PROMPTS[key], kb.critical_counts_entry_menu())
+            return
+
+    def _on_payesh_setting_text(self, message: dict, user: dict, await_kind: str, raw: str) -> None:
+        from services import payesh_critical as pc
+
+        uid = str(user["bale_user_id"])
+        try:
+            if await_kind in ("pay_span", "pay_reqd", "pay_reqf"):
+                field = {"pay_span": "span_days", "pay_reqd": "req_domestic", "pay_reqf": "req_foreign"}[await_kind]
+                pc.set_value(self.db, field, raw, user)
+                done = "✅ ذخیره شد."
+            elif await_kind == "pay_rates":
+                lines = [ln for ln in raw.replace("\r", "\n").split("\n") if ln.strip()]
+                parsed = [pc.parse_rate_line(ln) for ln in lines]
+                for code, vals in parsed:
+                    pc.set_rates(self.db, code, vals, user)
+                st = pc.load_settings(self.db)
+                done = "✅ نرخ‌ها ذخیره شد:\n" + "\n".join(
+                    f"{pc.fa(c)}: اسلب {pc.num_txt(st.rate(c, 'slab'))} | بیلت {pc.num_txt(st.rate(c, 'billet'))} | "
+                    f"بلوم {pc.num_txt(st.rate(c, 'bloom'))}" for c, _v in parsed)
+            elif await_kind == "pay_type":
+                out = []
+                for ln in [x for x in raw.replace("\r", "\n").split("\n") if x.strip()]:
+                    parts = ln.replace("،", " ").split()
+                    if len(parts) != 2:
+                        raise ValueError("قالب: کد و نوع — مثلاً «1678 خارجی».")
+                    pc.set_type(self.db, parts[0], parts[1], user)
+                    out.append(f"{pc.fa(parts[0])} → {parts[1]}")
+                done = "✅ نوع ذخیره شد: " + "، ".join(out)
+            else:  # pay_excl
+                codes = raw.replace("،", " ").replace(",", " ").split()
+                if not codes:
+                    raise ValueError("کد چهاررقمی بفرستید.")
+                out = []
+                for c in codes:
+                    _st, now_off = pc.toggle_excluded(self.db, c, user)
+                    out.append(f"{pc.fa(c)} {'غیرفعال شد' if now_off else 'دوباره فعال شد'}")
+                done = "✅ " + "، ".join(out)
+        except ValueError as exc:
+            self._reply(message, f"⚠️ {exc}\nدوباره بفرستید یا «{kb.BTN_CANCEL}» را بزنید.",
+                        kb.critical_counts_entry_menu())
+            return
+        self._clear_critical_pending(uid)
+        log_activity(self.db, user, "payesh_settings_saved", field=await_kind)
+        self._show_payesh_settings(message, done)
 
     # ---------- اقلام بحرانی: draft → توضیحات → تأیید → بایگانی ----------
     def _send_critical_report_files(self, message: dict, report: dict, menu: dict | None = None, *,
@@ -4895,6 +5196,9 @@ class BotApp:
                                    start=tuple(start_ym), end=tuple(end_ym))
         source, source_label = plan["sources"], plan["label"]
         choice_fa = msec.SECTION_FA.get(choice, "")
+        # v1.7.23: the file name uses only «بازهٔ ماه + بخش» (the long basis note stays in the
+        # messages / PDF title) — a long note made the name > 255 bytes (E-4B2D5D / E-9FAD7B).
+        file_label = f"{format_month_year_range(tuple(start_ym), tuple(end_ym))} {choice_fa}"
         range_label = f"{range_label} — {choice_fa}"
         if source is None:
             self._reply(
@@ -4911,7 +5215,7 @@ class BotApp:
             from services.file_names import fa_stem, unique_dir
 
             out_dir = unique_dir(REPORT_DIR, "monthly_summary")
-            excel_path = out_dir / f"{fa_stem('خلاصه مصرفی ماهیانه', range_label)}.xlsx"
+            excel_path = out_dir / f"{fa_stem('خلاصه مصرفی ماهیانه', file_label)}.xlsx"
             from services.main_source import load_primary_frame, monthly_stats_exclude_ids
             from services.unit_source import main_source_maps
 
@@ -5663,6 +5967,14 @@ class BotApp:
                 answer("شما در سیستم ثبت نشده‌اید.", alert=True)
                 return
             self._on_rates_callback(data, message, user, answer)
+            return
+
+        if data.startswith(kb.CB_PAYESH_PREFIX):
+            user = ensure_registered(self.db, uid, self._display_name(message))
+            if not user:
+                answer("شما در سیستم ثبت نشده‌اید.", alert=True)
+                return
+            self._on_payesh_callback(data, message, user, answer)
             return
 
         if data.startswith(kb.CB_CRITICAL_RENO_PREFIX):
@@ -8206,6 +8518,7 @@ class BotApp:
             kb.BTN_CRITICAL_COUNTS: self.on_critical_counts_start,
             kb.BTN_CRITICAL_REPORT: self.on_critical_report_start,
             kb.BTN_CRITICAL_ARCHIVE: self.on_critical_archive,
+            kb.BTN_CRITICAL_PAYESH_SETTINGS: self.on_payesh_settings,
             kb.BTN_N_TUNDISH: self.on_n_tundish_start,
             kb.BTN_SURPLUS: self.on_surplus_report,
             kb.BTN_INBOUND: self.on_inbound_report,
@@ -8227,6 +8540,7 @@ class BotApp:
             kb.BTN_INV_DOWNLOAD: self.on_inv_download,
             kb.BTN_WAREHOUSE_STOCK: lambda m: self.on_pick_file_type(m, "product_inventory", return_menu="upload"),
             kb.BTN_MONTHLY: lambda m: self.on_pick_file_type(m, "monthly_consumption", return_menu="upload"),
+            kb.BTN_MONTHLY_BATCH_DONE: self.on_monthly_batch_done,
             kb.BTN_SEQUENCE_REPORT: self.on_sequence_report_upload,
             kb.BTN_PRODUCTION_STATS: self.on_production_stats_removed,
             # موجودی روزانه سایت

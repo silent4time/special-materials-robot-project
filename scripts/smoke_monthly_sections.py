@@ -278,7 +278,11 @@ def main() -> int:
     app.on_pick_file_type(dict(msg), "monthly_consumption", return_menu="upload")
     app.on_document(dict(msg, document={"file_id": "u1", "file_name": "slab_4-11.xlsx"}))
     up_text = "\n".join(m[1] for m in client.msgs[-6:])
-    assert "بخش فایل مصرف ماهیانه: «اسلب» (4-11)" in up_text, up_text
+    # v1.7.23: per-file line now, coverage table in the batch summary («✅ پایان آپلود …»)
+    assert "✅ slab_4-11.xlsx" in up_text and "بخش: اسلب" in up_text and "سال: ۱۴۰۵" in up_text, up_text
+    app.handle_message(dict(msg, text=kb.BTN_MONTHLY_BATCH_DONE))
+    up_text = client.msgs[-1][1]
+    assert "نتیجهٔ آپلود چندفایلی" in up_text, up_text
     assert "اسلب ✅" in up_text and "بیلت ✅" in up_text, up_text
     # typed choice «4» → مجموع
     app.handle_message(dict(msg))

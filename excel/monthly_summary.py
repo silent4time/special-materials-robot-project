@@ -1149,7 +1149,9 @@ def build_monthly_summary(
 
     if excel_out is None:
         excel_out = REPORT_DIR / SUMMARY_FILE_NAME
-    excel_out = Path(excel_out)
+    from services.file_names import fit_name
+
+    excel_out = fit_name(Path(excel_out))  # v1.7.23: never exceed the 255-byte file-name limit
     excel_out.parent.mkdir(parents=True, exist_ok=True)
     wb = build_monthly_summary_workbook(data)
     if dashboard and not dashboard.get("empty"):

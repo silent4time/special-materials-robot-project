@@ -24,6 +24,19 @@ router = APIRouter(prefix="/reports", tags=["reports"])
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
+def _cra_mode(value: str) -> str:
+    from services import critical_report_archive as cra
+
+    return cra.normalize_mode(value)
+
+
+def _cra_modes() -> list[tuple[str, str]]:
+    """v1.7.23: «روش پایش انبار» (default) + the classic «با نوسازی» / «بدون نوسازی»."""
+    from services import critical_report_archive as cra
+
+    return [(m, cra.RENO_LABEL_FA[m]) for m in cra.CRIT_MODES]
+
+
 def _critical_context(db: Database, request: Request) -> dict:
     today = jalali_today()
     try:
@@ -59,8 +72,8 @@ def _critical_context(db: Database, request: Request) -> dict:
     return {
         "critical_year": year,
         "critical_month": month,
-        "critical_reno": normalize_reno_mode(request.query_params.get("renovation") or "with"),
-        "reno_modes": [(m, RENO_LABEL_FA[m]) for m in RENO_MODES],
+        "critical_reno": _cra_mode(request.query_params.get("renovation") or "payesh"),
+        "reno_modes": _cra_modes(),
         "counts": counts,
         "today_counts": get_today_counts(db),
         "today_counts_line": today_counts_line(db),
@@ -178,6 +191,7 @@ async def save_critical_counts(
     count_slab: int = Form(...),
     count_billet: int = Form(...),
     count_bloom: int = Form(...),
+    back: str = Form(""),
     user=Depends(require_feature(perm.REPORT_CRITICAL)),
     db: Database = Depends(get_db),
 ):
@@ -192,6 +206,8 @@ async def save_critical_counts(
     log_activity(db, user, "critical_tundish_counts_saved", entry_date=saved["entry_date"],
                  source="web")
     msg = f"تعداد تاندیش ماهانه از امروز {saved['entry_date']} ذخیره شد."
+    if back == "payesh":
+        return RedirectResponse(f"/reports/critical-items/payesh-settings?msg={quote(msg)}", status_code=303)
     return RedirectResponse(f"/reports?msg={quote(msg)}#critical", status_code=303)
 
 
@@ -269,7 +285,7 @@ async def critical_items_draft(
     from services import critical_report_archive as cra
     from web.services.reports import letterhead_path
 
-    reno = normalize_reno_mode(renovation)
+    reno = cra.normalize_mode(renovation)
     try:
         report, res = cra.create_draft(db, user, reno_mode=reno, source="web",
                                        letterhead_path=letterhead_path(db))
@@ -741,3 +757,86 @@ async def comprehensive_xlsx(request: Request, user=Depends(require_feature(perm
         return RedirectResponse(f"/reports?err={quote(err or 'خطا')}#comprehensive", status_code=303)
     log_activity(db, user, "report_comprehensive")
     return FileResponse(res.xlsx, media_type=_XLSX, filename=res.xlsx.name)
+
+
+# ------------------------------------------- v1.7.23: ⚙️ تنظیمات اقلام بحرانی — روش پایش انبار
+def _payesh_ctx(db: Database, user: dict, **kw) -> dict:
+    from services import payesh_critical as pc
+    from services.critical_items_report import get_today_counts
+
+    st = pc.load_settings(db)
+    counts = pc.resolve_counts(db, st)
+    items = []
+    for row in pc.CATALOG:
+        code = row[0]
+        items.append({
+            "code": code, "desc": row[1], "unit": row[2], "note": row[6],
+            "slab": st.rate(code, "slab"), "billet": st.rate(code, "billet"), "bloom": st.rate(code, "bloom"),
+            "def_slab": row[3], "def_billet": row[4], "def_bloom": row[5],
+            "type": st.item_type(code), "def_type": row[7], "excluded": code in st.excluded,
+            "changed": code in st.rates or code in st.types,
+        })
+    return {"user": user, "st": st, "counts": counts, "items": items, "type_fa": pc.TYPE_FA,
+            "counts_modes": list(pc.COUNTS_MODE_FA.items()), "today_counts": get_today_counts(db),
+            "days_label": pc.days_label, "settings_text": pc.settings_text_fa(db, st), **kw}
+
+
+@router.get("/critical-items/payesh-settings")
+async def payesh_settings_page(request: Request, user=Depends(require_feature(perm.REPORT_CRITICAL)),
+                               db: Database = Depends(get_db)):
+    ctx = _payesh_ctx(db, user, message=request.query_params.get("msg"), error=request.query_params.get("err"))
+    return render(request, "critical_payesh_settings.html", ctx)
+
+
+@router.post("/critical-items/payesh-settings")
+async def payesh_settings_save(request: Request, user=Depends(require_feature(perm.REPORT_CRITICAL)),
+                               db: Database = Depends(get_db)):
+    from services import payesh_critical as pc
+
+    form = await request.form()
+    if form.get("action") == "reset":
+        pc.reset_settings(db, user)
+        log_activity(db, user, "payesh_settings_saved", field="reset", source="web")
+        return RedirectResponse(f"/reports/critical-items/payesh-settings?msg={quote('تنظیمات روش پایش به پیش‌فرض برگشت.')}",
+                                status_code=303)
+    st = pc.load_settings(db)
+    errors: list[str] = []
+    for key, label in (("span_days", "تعداد روز دورهٔ شمارش"), ("req_domestic", "دورهٔ نیاز داخلی"),
+                       ("req_foreign", "دورهٔ نیاز خارجی")):
+        n = pc.parse_days(form.get(key))
+        if n is None or n > 3650:
+            errors.append(f"«{label}» نامعتبر است.")
+        else:
+            setattr(st, key, n)
+    if form.get("counts_mode") in pc.COUNTS_MODE_FA:
+        st.counts_mode = str(form.get("counts_mode"))
+    rates: dict[str, dict[str, float]] = {}
+    types: dict[str, str] = {}
+    excluded: list[str] = []
+    for row in pc.CATALOG:
+        code = row[0]
+        for side in pc.SIDES:
+            raw = form.get(f"r_{code}_{side}")
+            if raw is None:
+                continue
+            n = pc.parse_number(raw)
+            if str(raw).strip() and (n is None or n < 0):
+                errors.append(f"نرخ {pc.SIDE_FA[side]} کد {pc.fa(code)} نامعتبر است.")
+                continue
+            val = 0.0 if n is None else float(n)
+            default = row[pc.SIDE_COL[side]]
+            if float(default or 0) != val:
+                rates.setdefault(code, {})[side] = val
+        t = form.get(f"t_{code}")
+        if t in pc.TYPE_FA and t != row[7]:
+            types[code] = str(t)
+        if form.get(f"x_{code}"):
+            excluded.append(code)
+    if errors:
+        ctx = _payesh_ctx(db, user, error="\n".join(errors))
+        return render(request, "critical_payesh_settings.html", ctx, status_code=400)
+    st.rates, st.types, st.excluded = rates, types, sorted(excluded)
+    pc.save_settings(db, st, user)
+    log_activity(db, user, "payesh_settings_saved", field="all", source="web")
+    return RedirectResponse(f"/reports/critical-items/payesh-settings?msg={quote('تنظیمات روش پایش ذخیره شد.')}",
+                            status_code=303)

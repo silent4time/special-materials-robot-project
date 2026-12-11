@@ -1019,8 +1019,10 @@ def test_bot_flow(tmp: Path) -> None:
     # 1) «با نوسازی» via inline callback
     app.on_critical_report_start(dict(msg, text=kb.BTN_CRITICAL_REPORT))  # no year/month step
     assert "با نوسازی" in client.msgs[-1] and "بدون نوسازی" in client.msgs[-1]
-    inline = markups[-1]["inline_keyboard"][0]
-    datas = [b["callback_data"] for b in inline]
+    inline = markups[-1]["inline_keyboard"]
+    # v1.7.23: «روش پایش انبار» first (own row), then the classic two modes
+    datas = [b["callback_data"] for row in inline for b in row][1:]
+    assert [b["callback_data"] for row in inline for b in row][0] == "ci|reno|payesh"
     assert datas == ["ci|reno|with", "ci|reno|without"], datas
     assert not client.docs  # nothing generated before the choice
     app.handle_callback_query({"id": "cq1", "data": datas[0], "from": msg["from"],
@@ -1098,7 +1100,7 @@ def test_bot_flow(tmp: Path) -> None:
     client.docs.clear()
     app.on_critical_report_start(dict(msg, text=kb.BTN_CRITICAL_REPORT))  # no year/month step
     say("چیز دیگر")  # invalid → re-ask
-    assert not client.docs and "یکی از دو دکمه" in client.msgs[-1]
+    assert not client.docs and "یکی از دکمه‌ها" in client.msgs[-1]
     say(kb.BTN_CRITICAL_RENO_WITHOUT)
     names = [p.name for p, _ in client.docs]
     rid2 = int(cra.list_drafts(db)[0]["id"])
