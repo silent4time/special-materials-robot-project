@@ -404,24 +404,59 @@ def nightly_tick(client: Any, db: Any, *, paths: Paths | None = None, now: datet
         return None
     db.set_setting(S_LAST_AUTO_DAY, day)
     db.set_setting(S_LAST_AUTO_AT, stamp)
-    db.set_setting(S_LAST_AUTO_STATUS, f"✅ موفق — {path.name} ({human_size(path.stat().st_size)})")
-    for o in owners:
-        send_to_chat(client, o["bale_user_id"], path, caption=f"💾 پشتیبان خودکار شبانه — {stamp}"
-                     + (f"\n(حذف طبق نگهداری: {len(removed)} فایل قدیمی)" if removed else ""))
+    caption = f"💾 پشتیبان خودکار شبانه — {stamp}" + (f"\n(حذف طبق نگهداری: {len(removed)} فایل قدیمی)" if removed else "")
+    # Every owner is isolated: one unreachable chat (Bale 404 «chat not found», blocked bot, …) must
+    # never abort the loop, hide the others' copies or turn the tick into an error (v1.7.24).
+    failed = deliver_to_owners(client, owners, path, caption)
+    status = f"✅ موفق — {path.name} ({human_size(path.stat().st_size)})"
+    if failed:
+        status += " — ⚠ ارسال ناموفق به: " + "، ".join(f"{n} ({cid})" for n, cid in failed)
+    db.set_setting(S_LAST_AUTO_STATUS, status)
+    if failed:
+        warn = ("⚠ پشتیبان خودکار شبانه برای این گیرندهٔ مالک در بله ارسال نشد (گیرنده یا گفتگو در بله پیدا نشد):\n"
+                + "\n".join(f"• {n} ({cid})" for n, cid in failed)
+                + "\nفایل ساخته و نگه‌داری شد و از /settings/backups قابل دریافت است. اگر این حساب دیگر لازم نیست، در «کاربران» غیرفعالش کنید.")
+        failed_ids = {str(cid) for _, cid in failed}
+        for o in owners:
+            if str(o["bale_user_id"]) not in failed_ids:
+                try:
+                    client.send_message(o["bale_user_id"], warn)
+                except Exception:  # noqa: BLE001
+                    logger.warning("backup recipient warning not delivered to %s", o.get("bale_user_id"))
     return path.name
 
 
-def send_to_chat(client: Any, chat_id: Any, path: Path, *, caption: str) -> bool:
-    """Send zip as document; too big for Bale → text with the web download path."""
-    if path.stat().st_size > BALE_MAX_UPLOAD:
-        client.send_message(chat_id, f"{caption}\n⚠ حجم فایل ({human_size(path.stat().st_size)}) بیش از سقف ارسال بله است؛"
-                                     f" از پنل وب دانلود کنید: /settings/backups (فایل {path.name}).")
-        return False
+def deliver(client: Any, chat_id: Any, path: Path, *, caption: str) -> str:
+    """Never raises. 'file' = zip delivered; 'notice' = file not sent but a text with the web download
+    path was delivered; 'failed' = the chat is unreachable (nothing delivered)."""
     try:
+        if path.stat().st_size > BALE_MAX_UPLOAD:
+            client.send_message(chat_id, f"{caption}\n⚠ حجم فایل ({human_size(path.stat().st_size)}) بیش از سقف ارسال بله است؛"
+                                         f" از پنل وب دانلود کنید: /settings/backups (فایل {path.name}).")
+            return "notice"
         client.send_document(chat_id, path, caption=caption)
-        return True
+        return "file"
     except Exception as exc:  # noqa: BLE001
-        logger.warning("send backup failed: %s", exc)
+        logger.warning("send backup to %s failed: %s", chat_id, exc)
+    try:
         client.send_message(chat_id, f"{caption}\n⚠ ارسال فایل در بله ناموفق بود؛ از پنل وب دانلود کنید: /settings/backups ({path.name}).")
-        return False
+        return "notice"
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("backup notice to %s failed too (chat unreachable): %s", chat_id, exc)
+        return "failed"
+
+
+def deliver_to_owners(client: Any, owners: list[dict], path: Path, caption: str) -> list[tuple[str, Any]]:
+    """Send to every owner independently. Returns [(display name, chat id)] of unreachable recipients."""
+    failed: list[tuple[str, Any]] = []
+    for o in owners:
+        if deliver(client, o["bale_user_id"], path, caption=caption) == "failed":
+            failed.append((o.get("display_name") or "بدون نام", o["bale_user_id"]))
+    return failed
+
+
+def send_to_chat(client: Any, chat_id: Any, path: Path, *, caption: str) -> bool:
+    """Send zip as document; too big for Bale → text with the web download path. True only when the
+    file itself was delivered. Never raises (an unreachable chat just returns False)."""
+    return deliver(client, chat_id, path, caption=caption) == "file"
 
