@@ -211,9 +211,11 @@ def main() -> int:
     hit = [r for r in mon_rows if ZID in str(r.get("شناسه کالا"))]
     assert hit and float(hit[0]["مصرف خالص"]) == 80
 
-    # other calculations still include the item (stock listing / inventory)
-    assert float(live2.set_index(live2["id"].astype(str).str.strip()).at[ZID, "quantity"]) == (
-        125047 if real else 125047)
+    # the item stays in the stock listing. This upload did not include it, so only
+    # «موجودی» is 0 (v1.7.25); ماهیت «0» and the row itself stay.
+    zrow = live2[live2["id"].astype(str).str.strip() == ZID].iloc[0]
+    assert float(zrow["quantity"]) == 0
+    assert str(zrow["item_nature"]).strip() == "0"
     # critical-items input frame still has the row (no nature filter)
     from analytics.frames import load_extract_frame
     inv = load_extract_frame(db, "product_inventory", owner)

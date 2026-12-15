@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.7.24-2563EB">
+  <img alt="version" src="https://img.shields.io/badge/version-1.7.25-2563EB">
   <img alt="Python" src="https://img.shields.io/badge/Python-3-3776AB">
 </p>
 
@@ -62,6 +62,11 @@
 ---
 
 ## تغییرات
+
+### 1.7.25 (۱۵ دسامبر ۲۰۲۶)
+
+- آپلود موجودی انبار، موجودی قلمی را که در فایل جدید نیست صفر می‌کند. ردیف و بقیهٔ ستون‌ها می‌مانند.
+- شناسهٔ موقت و شناسهٔ غیریکتا با این فایل عوض نمی‌شود. فایل خالی یا نامعتبر همه را صفر نمی‌کند.
 
 ### 1.7.24 (۱۲ دسامبر ۲۰۲۶)
 

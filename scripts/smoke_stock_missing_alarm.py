@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Smoke (temp DB only): a stock upload that lacks main-source IDs keeps their stock
-unchanged and raises a Persian alarm (کد ۴ رقمی | آیدی | شرح | موجودی قبلی | واحد) to the
-uploader + active owner/manager; no duplicate per file; >15 → Vazirmatn/centered Excel."""
+"""Smoke (temp DB only): a stock upload that lacks main-source IDs sets only their
+stock to 0 (row kept) and raises a Persian alarm (کد ۴ رقمی | آیدی | شرح | موجودی قبلی | واحد)
+to the uploader + active owner/manager; no duplicate per file; >15 → Vazirmatn/centered Excel."""
 from __future__ import annotations
 
 import _smoke_env  # noqa: F401,E402
@@ -30,9 +30,12 @@ def main() -> int:
     new = pd.DataFrame([{"category_code": "1473", "id": "378471411121U", "product_name": "SOLWOOL", "quantity": 11000}])
     merged, info = ms.merge_stock_update(old, new)
     k = merged.set_index("id")
-    assert float(k.at["378721562302U", "quantity"]) == 136  # kept, not zeroed
+    assert float(k.at["378721562302U", "quantity"]) == 0  # absent → quantity zeroed, row kept
+    assert k.at["378721562302U", "product_name"] == "نسوز خوزستان KRCAST LAN 65"
+    assert k.at["378721562302U", "unit"] == "No"
     assert float(k.at["378471411121U", "quantity"]) == 11000
     assert [m["آیدی"] for m in info["missing"]] == ["378721562302U"], info
+    assert info["zeroed"] == 1
 
     db = Database()
     for uid, role in (("7001", "owner"), ("7002", "manager"), ("7003", "technician")):
@@ -43,7 +46,7 @@ def main() -> int:
     assert a, "alarm expected"
     t = a["text"]
     for must in ("🚨 هشدار: ۱ قلم منبع اصلی در فایل «به‌روزرسانی موجودی انبار» نبود",
-                 "موجودی این اقلام تغییر نکرد", "(کد ۴ رقمی | آیدی | شرح | موجودی قبلی | واحد):",
+                 "فقط موجودی این اقلام صفر شد", "(کد ۴ رقمی | آیدی | شرح | موجودی قبلی | واحد):",
                  "• 1603 | 378721562302U | نسوز خوزستان KRCAST LAN 65 | ۱۳۶ | No"):
         assert must in t, (must, t)
     assert um.check_missing_stock(db, raw_path=raw, items=info["missing"], file_label="x") is None  # no duplicate

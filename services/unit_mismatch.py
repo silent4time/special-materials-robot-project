@@ -228,7 +228,7 @@ def send_alert(client: Any, db: Any, alert: dict, *, uploader: str | None, to_up
     return sent
 
 
-# ---- stock upload: main-source IDs missing from the new file (stock kept unchanged) ----
+# ---- stock upload: main-source IDs missing from the new file (quantity set to 0) ----
 def _qty_fa(v: Any) -> str:
     try:
         f = float(v)
@@ -240,8 +240,8 @@ def _qty_fa(v: Any) -> str:
 def missing_stock_text_fa(items: list[dict], *, file_label: str, actor: str = "", has_excel: bool = False) -> str:
     lines = [
         f"🚨 هشدار: {_fa(len(items))} قلم منبع اصلی در فایل «{file_label}» نبود" + (f" — {actor}" if actor else ""),
-        "موجودی این اقلام تغییر نکرد (همان موجودی قبلی ماند) و همچنان در گزارش‌ها حساب می‌شود. "
-        "اگر قلمی واقعاً حذف یا تمام شده، آن را در منبع اصلی اصلاح کنید.",
+        "فقط موجودی این اقلام صفر شد؛ ردیف حذف نشد و شرح، کد، واحد و بقیهٔ ستون‌ها ماند. "
+        "در گزارش‌ها با موجودی صفر حساب می‌شوند.",
         "(کد ۴ رقمی | آیدی | شرح | موجودی قبلی | واحد):",
     ]
     for r in items[:TEXT_ROWS]:
