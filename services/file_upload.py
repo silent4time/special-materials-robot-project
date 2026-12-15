@@ -1,7 +1,8 @@
 """Shared Excel upload pipeline for «📥 به‌روزرسانی موجودی انبار», «📥 مصرف ماهیانه اقلام» and
 the full منبع اصلی replacement — used by BOTH the Bale bot and the web panel (no duplicated
-logic). Rules live in services.main_source (stock update = quantity only, known-code new ids
-with sibling prefill, never 1800/unknown codes, rates-wipe refusal).
+logic). Rules live in services.main_source (stock update = quantity only; a unique source
+id absent from a valid snapshot is set to 0 and not deleted; known-code new ids with
+sibling prefill, never 1800/unknown codes, rates-wipe refusal).
 """
 from __future__ import annotations
 

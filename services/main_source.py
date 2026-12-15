@@ -1130,8 +1130,12 @@ def list_ids_preview(df: pd.DataFrame | None, *, limit: int = 30) -> list[str]:
 # It must never damage منبع اصلی: existing ids get ONLY the new stock (name only if blank);
 # every other column is kept. New ids (already filtered by ``filter_inventory_upload``:
 # known 4-digit code, never 1800) are appended with what the file has — rates etc. stay
-# empty and are listed so an authorized user can fill them. Ids missing from the stock
-# file keep their row unchanged (stock is NOT zeroed — same as before).
+# empty and are listed so an authorized user can fill them. A valid stock file that
+# omits a unique usable id keeps that row and sets only «موجودی» to 0 (v1.7.25).
+# Placeholder ids («xxxxxxxxxxxxx», codes 1730/1731/1732) and any id that is not
+# unique in منبع اصلی are not keys: their quantity is left as-is. An empty or
+# unusable snapshot (no usable id with a numeric quantity) does not zero anything.
+# Contractor and company rows share this one «موجودی» column; site stock is untouched.
 SOURCE_RATE_COLS: tuple[str, ...] = (
     "billet_renovation", "billet_patching", "bloom_renovation", "bloom_patching",
     "slab_renovation", "slab_patching",
@@ -1149,14 +1153,48 @@ def _blank(value: object) -> bool:
     return not str(value).strip()
 
 
+def _has_numeric_qty(value: object) -> bool:
+    """True for a real stock number, including zero. Blank / non-numeric → False."""
+    if _blank(value):
+        return False
+    num = pd.to_numeric(value, errors="coerce")
+    try:
+        return not bool(pd.isna(num))
+    except (TypeError, ValueError):
+        return False
+
+
+def _stock_snapshot_applicable(new: pd.DataFrame | None) -> bool:
+    """True when ``new`` is a warehouse snapshot that may zero absent source rows.
+
+    An empty frame, a frame with no «موجودی» column, or a frame whose rows have no
+    usable material id with a numeric quantity (placeholder-only, all rejected, all
+    blank stock) must not zero the live منبع اصلی.
+    """
+    if new is None or getattr(new, "empty", True):
+        return False
+    if "id" not in new.columns or "quantity" not in new.columns:
+        return False
+    from excel.id_parse import is_usable_material_id
+
+    for _, row in new.iterrows():
+        if is_usable_material_id(row.get("id")) and _has_numeric_qty(row.get("quantity")):
+            return True
+    return False
+
+
 def merge_stock_update(
     old: pd.DataFrame | None, new: pd.DataFrame | None
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    info: dict[str, Any] = {"updated": 0, "added": [], "missing_kept": 0}
-    if new is None or new.empty:
+    info: dict[str, Any] = {"updated": 0, "added": [], "missing_kept": 0, "zeroed": 0}
+    if new is None or getattr(new, "empty", True):
+        info["zero_skipped"] = "empty"
         return (old.copy() if old is not None else pd.DataFrame()), info
-    if old is None or old.empty:
+    if old is None or getattr(old, "empty", True):
         return new.copy(), info
+    if not _stock_snapshot_applicable(new):
+        info["zero_skipped"] = "no_applicable_rows"
+        return old.copy(), info
     out = old.copy()
     for col in new.columns:
         if col not in out.columns:
@@ -1206,10 +1244,18 @@ def merge_stock_update(
                 "prefilled": sorted(pre),
                 "differing": diff,
             })
+    # Unique usable ids absent from this snapshot: row stays, only «موجودی» becomes 0.
+    # Placeholder / non-unique ids are not in ``pos`` and are not touched.
+    zeroed = 0
+    for k, i in pos.items():
+        if k in seen:
+            continue
+        out.at[i, "quantity"] = 0
+        zeroed += 1
+    info["zeroed"] = zeroed
+    info["missing_kept"] = zeroed
     if added_rows:
         out = pd.concat([out, pd.DataFrame(added_rows, columns=out.columns)], ignore_index=True)
-    info["missing_kept"] = sum(1 for k in pos if k not in seen)
-    # rows of منبع اصلی absent from this stock file — kept unchanged; listed for the alarm
     info["missing"] = [
         {
             "کد ۴ رقمی": _norm_code4(old.at[i, "category_code"]) if "category_code" in old.columns else "",
@@ -1340,9 +1386,10 @@ def stock_update_note_fa(info: dict[str, Any], *, limit: int = 15) -> str:
         f"\nبه‌روزرسانی موجودی: موجودی {info.get('updated', 0)} شناسه به‌روز شد؛ "
         "سایر ستون‌های منبع اصلی (نرخ‌ها، واحد، نقطه بحرانی، اولویت، …) دست نخورد."
     ]
-    if info.get("missing_kept"):
+    if info.get("zeroed"):
         lines.append(
-            f"{info['missing_kept']} شناسهٔ منبع اصلی در این فایل نبود؛ ردیفشان بدون تغییر ماند."
+            f"{info['zeroed']} شناسهٔ منبع اصلی در این فایل نبود؛ فقط موجودی‌شان صفر شد "
+            "(ردیف حذف نشد و بقیهٔ ستون‌ها ماند)."
         )
     added = info.get("added") or []
     if added:

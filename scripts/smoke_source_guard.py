@@ -4,7 +4,7 @@
 * a real 3-column warehouse export over a full source keeps every column (rates, unit,
   critical point, priority, keyword, …); only stock changes
 * new id with a known 4-digit code is added (rates empty, listed); unknown code / 1800 → ⛔
-* ids missing from the stock file keep their row and stock
+* ids missing from a valid stock file keep their row; only stock is set to 0
 * blank new values never overwrite filled ones (merge_clean_frames guard)
 * refuse + Persian warning when rates would be wiped; live file untouched
 * inbound report still built against the previous stock upload
@@ -105,7 +105,7 @@ def main() -> int:
     all_text = "\n".join(m[1] for m in client.msgs[-8:])
     live = ms.load_primary_frame(db, bale_user_id="901").set_index("id")
     assert float(live.at[A, "quantity"]) == 130 and float(live.at[B, "quantity"]) == 40
-    assert float(live.at[C, "quantity"]) == 70  # missing from file → kept, not zeroed
+    assert float(live.at[C, "quantity"]) == 0  # missing from file → quantity zeroed, row kept
     for iid, prio in ((A, 3), (B, 0), (C, 2)):
         assert int(live.at[iid, "priority"]) == prio, (iid, live.at[iid, "priority"])
         for col, val in full.items():
